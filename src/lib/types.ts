@@ -40,6 +40,8 @@ export interface ProgramExercise {
   id: string;
   name: string;
   muscleGroup: string;
+  /** Heavy barbell lift: kept at 1–2 RIR even in weeks that go to failure. */
+  heavy?: boolean;
   sets: number;
   repRange: string;
   restSeconds: number;
@@ -69,6 +71,8 @@ export interface WeekPhase {
   week: WeekNumber;
   label: string;
   rirTarget: string;
+  /** Easy week: about half the sets, without drops or rest-pause bursts. */
+  halfSets?: boolean;
   guidance: string;
 }
 
@@ -98,6 +102,7 @@ export interface SessionExerciseLog {
   exerciseId: string;
   name: string;
   muscleGroup: string;
+  heavy?: boolean;
   technique: TechniqueType;
   groupId: string;
   groupTitle?: string;

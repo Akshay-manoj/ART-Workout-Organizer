@@ -411,6 +411,27 @@ function normalizeState(raw: HydratedState): HydratedState {
   };
 }
 
+/**
+ * Bring starter programs the user never edited up to date with this version of the app.
+ * Runs on every load because sync can bring back an older copy from another device.
+ */
+function refreshStarterPrograms(programs: WorkoutProgram[]): {
+  programs: WorkoutProgram[];
+  refreshed: WorkoutProgram[];
+} {
+  const seeds = new Map(createSeedPrograms().map((s) => [s.id, s]));
+  const refreshed: WorkoutProgram[] = [];
+  const next = programs.map((p) => {
+    const seed = seeds.get(p.id);
+    if (!seed || p.updatedAt !== p.createdAt) return p;
+    const current = { ...seed, createdAt: p.createdAt, updatedAt: p.updatedAt };
+    if (JSON.stringify(current) === JSON.stringify(p)) return p;
+    refreshed.push(current);
+    return current;
+  });
+  return { programs: next, refreshed };
+}
+
 /** A draft older versions auto-saved just because a day was viewed. */
 function isUntouchedDraft(s: WorkoutSession): boolean {
   return (
@@ -426,6 +447,7 @@ function migrateState(raw: HydratedState): {
   state: HydratedState;
   programsChanged: boolean;
   sessionsChanged: boolean;
+  refreshedPrograms: WorkoutProgram[];
 } {
   let { programs, sessions, settings } = raw;
   let programsChanged = false;
@@ -443,6 +465,9 @@ function migrateState(raw: HydratedState): {
     sessions = kept;
   }
 
+  const { programs: current, refreshed: refreshedPrograms } = refreshStarterPrograms(programs);
+  programs = current;
+
   if (sessions.some((s) => !s.unit)) {
     const unit = settings.unit ?? "kg";
     sessions = sessions.map((s) => (s.unit ? s : { ...s, unit }));
@@ -453,6 +478,7 @@ function migrateState(raw: HydratedState): {
     state: normalizeState({ ...raw, programs, sessions, settings }),
     programsChanged,
     sessionsChanged,
+    refreshedPrograms,
   };
 }
 
@@ -540,7 +566,7 @@ export async function loadAndSeedDatabase(): Promise<HydratedState> {
         if (programs.length === 0) programs = createSeedPrograms();
         if (cycles.length === 0) cycles = [createInitialCycle(programs[0])];
 
-        const { state, programsChanged, sessionsChanged } = migrateState({
+        const { state, programsChanged, sessionsChanged, refreshedPrograms } = migrateState({
           programs,
           cycles,
           sessions,
@@ -557,8 +583,11 @@ export async function loadAndSeedDatabase(): Promise<HydratedState> {
             sessions: state.sessions,
             settings: [state.settings],
           });
-        } else if (JSON.stringify(settings) !== JSON.stringify(state.settings)) {
-          await putOne(db, STORES.settings, state.settings);
+        } else {
+          for (const p of refreshedPrograms) await putOne(db, STORES.programs, p);
+          if (JSON.stringify(settings) !== JSON.stringify(state.settings)) {
+            await putOne(db, STORES.settings, state.settings);
+          }
         }
         if (stranded) {
           await runTx(db, ALL_STORES, enqueueEverything);

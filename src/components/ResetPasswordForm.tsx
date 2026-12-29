@@ -35,7 +35,7 @@ export function ResetPasswordForm() {
       <div className="w-full max-w-sm rounded-2xl border border-[#202927] bg-[#101514] p-5">
         <h1 className="text-base font-bold text-[#f2f6f5]">Choose a new password</h1>
         {done ? (
-          <p className="mt-2 text-sm text-[#4ad29d]">Password updated. Sign in from the History tab.</p>
+          <p className="mt-2 text-sm text-[#4ad29d]">Password updated. You can sign in now.</p>
         ) : (
           <form onSubmit={handleSubmit} className="mt-3 space-y-2.5">
             <input
@@ -64,7 +64,7 @@ export function ResetPasswordForm() {
           </p>
         )}
         <Link href="/" className="mt-4 inline-block text-xs font-medium text-[#4ad29d] hover:underline">
-          Back to workouts
+          Go to sign in
         </Link>
       </div>
     </main>

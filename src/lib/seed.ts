@@ -32,7 +32,7 @@ export const DEFAULT_WEEK_PHASES: WeekPhase[] = [
     label: "Peak / Switch Week",
     rirTarget: "0 RIR",
     guidance:
-      "Beat your previous bests across every compound and finisher. Completing week 4 of this block unlocks your next 4-week program switch.",
+      "Beat your previous bests, keeping 1–2 reps in reserve on heavy barbell lifts. Completing week 4 of this block unlocks your next 4-week program switch.",
   },
 ];
 
@@ -59,16 +59,17 @@ const ACCUMULATION_PHASES: WeekPhase[] = [
     week: 4,
     label: "Block Peak",
     rirTarget: "0 RIR",
-    guidance: "Final week before switching to Block 3. Leave nothing on the table and log every rep.",
+    guidance: "Final week before switching to Block 3. Take isolations to the limit but keep 1–2 reps in reserve on heavy barbell lifts.",
   },
 ];
 
 const STRENGTH_PHASES: WeekPhase[] = [
   {
     week: 1,
-    label: "Strength Groove",
+    label: "Easy Week / Strength Groove",
     rirTarget: "2 RIR",
-    guidance: "Prioritize bar speed and bracing on heavy bench, squat, and deadlift straight sets.",
+    halfSets: true,
+    guidance: "Recover from Block 2: about half the sets, no drops or rest-pause. Prioritize bar speed and bracing on heavy bench, squat, and deadlift straight sets.",
   },
   {
     week: 2,
@@ -86,7 +87,7 @@ const STRENGTH_PHASES: WeekPhase[] = [
     week: 4,
     label: "PR / Switch Week",
     rirTarget: "0 RIR",
-    guidance: "Hit clean rep or load PRs on core lifts before rotating into the Golden Era density block.",
+    guidance: "Hit clean rep or load PRs on core lifts with 1–2 reps still in reserve before rotating into the Golden Era density block.",
   },
 ];
 
@@ -120,9 +121,10 @@ const DENSITY_PHASES: WeekPhase[] = [
 const PEAK_PHASES: WeekPhase[] = [
   {
     week: 1,
-    label: "Peak Opener",
+    label: "Easy Week / Peak Opener",
     rirTarget: "1–2 RIR",
-    guidance: "Re-anchor heavy compounds from Block 1 and compare directly against your Week 1 numbers.",
+    halfSets: true,
+    guidance: "Recover from Block 4: about half the sets, no drops or rest-pause. Re-anchor heavy compounds from Block 1 and compare directly against your Week 1 numbers.",
   },
   {
     week: 2,
@@ -134,7 +136,7 @@ const PEAK_PHASES: WeekPhase[] = [
     week: 3,
     label: "All-Out Push",
     rirTarget: "0 RIR",
-    guidance: "True bodybuilding intensification across the full split. Chase lifetime rep PRs.",
+    guidance: "True bodybuilding intensification across the full split. Chase lifetime rep PRs, keeping 1–2 reps in reserve on heavy barbell lifts.",
   },
   {
     week: 4,
@@ -171,6 +173,7 @@ export function createSeedPrograms(): WorkoutProgram[] {
               {
                 id: "ex_bb_bench",
                 name: "Barbell Bench Press",
+                heavy: true,
                 muscleGroup: "Chest",
                 sets: 3,
                 repRange: "5–8",
@@ -298,6 +301,7 @@ export function createSeedPrograms(): WorkoutProgram[] {
               {
                 id: "ex_bb_row",
                 name: "Barbell Bent-Over Row",
+                heavy: true,
                 muscleGroup: "Back",
                 sets: 3,
                 repRange: "8–10",
@@ -387,6 +391,7 @@ export function createSeedPrograms(): WorkoutProgram[] {
               {
                 id: "ex_back_squat",
                 name: "Barbell Back Squat",
+                heavy: true,
                 muscleGroup: "Quads",
                 sets: 3,
                 repRange: "6–8",
@@ -493,6 +498,7 @@ export function createSeedPrograms(): WorkoutProgram[] {
               {
                 id: "ex_inc_bb",
                 name: "Incline Barbell Press",
+                heavy: true,
                 muscleGroup: "Chest",
                 sets: 3,
                 repRange: "6–10",
@@ -593,6 +599,7 @@ export function createSeedPrograms(): WorkoutProgram[] {
               {
                 id: "ex_deadlift",
                 name: "Barbell Deadlift",
+                heavy: true,
                 muscleGroup: "Hamstrings",
                 sets: 3,
                 repRange: "5–6",
@@ -730,7 +737,7 @@ export function createSeedPrograms(): WorkoutProgram[] {
     id: "prog_volume_split_4wk",
     name: "Volume 5-Day Split",
     description:
-      "Block 2 (Weeks 5–8): High-volume hypertrophy with Chest & Tri and Back & Bi on separate days for better recovery, plus dedicated Quads/Calves and Hams/Glutes/Adductors days.",
+      "Block 2 (Weeks 5–8): High-volume hypertrophy with Chest & Tri and Back & Bi on separate days, a second lighter chest and back session, plus dedicated Quads/Calves and Hams/Glutes/Adductors days.",
     durationWeeks: 4,
     createdAt: now,
     updatedAt: now,
@@ -947,6 +954,7 @@ export function createSeedPrograms(): WorkoutProgram[] {
               {
                 id: "vs_q1_ex",
                 name: "Front Squat",
+                heavy: true,
                 muscleGroup: "Quads",
                 sets: 4,
                 repRange: "6–8",
@@ -1015,7 +1023,7 @@ export function createSeedPrograms(): WorkoutProgram[] {
       {
         id: "vs_shoulders_arms",
         name: "Shoulders & Arms",
-        focus: "Capped Delts, Biceps & Triceps Pump",
+        focus: "Delts, Arms & Second Chest/Back Session",
         groups: [
           {
             id: "vs_sa1",
@@ -1061,6 +1069,32 @@ export function createSeedPrograms(): WorkoutProgram[] {
                 sets: 3,
                 repRange: "10–12",
                 restSeconds: 90,
+              },
+            ],
+          },
+          {
+            id: "vs_sa5",
+            technique: "superset",
+            title: "Second Chest & Back Session",
+            restSeconds: 90,
+            exercises: [
+              {
+                id: "vs_sa5_a",
+                name: "Cable Chest Fly",
+                muscleGroup: "Chest",
+                sets: 3,
+                repRange: "12–15",
+                restSeconds: 90,
+                alternatives: ["Pec Deck Fly", "Machine Chest Press"],
+              },
+              {
+                id: "vs_sa5_b",
+                name: "Lat Pulldown",
+                muscleGroup: "Back",
+                sets: 3,
+                repRange: "10–12",
+                restSeconds: 90,
+                alternatives: ["Neutral-Grip Pulldown", "Straight-Arm Pulldown"],
               },
             ],
           },
@@ -1119,6 +1153,7 @@ export function createSeedPrograms(): WorkoutProgram[] {
               {
                 id: "vs_h1_ex",
                 name: "Barbell Deadlift",
+                heavy: true,
                 muscleGroup: "Hamstrings",
                 sets: 3,
                 repRange: "5–6",
@@ -1191,6 +1226,32 @@ export function createSeedPrograms(): WorkoutProgram[] {
               },
             ],
           },
+          {
+            id: "vs_h_abs",
+            technique: "superset",
+            title: "Core Finisher",
+            restSeconds: 60,
+            exercises: [
+              {
+                id: "vs_h_abs_a",
+                name: "Cable Crunch",
+                muscleGroup: "Abs",
+                sets: 3,
+                repRange: "12–15",
+                restSeconds: 60,
+                alternatives: ["Ab Wheel Rollout", "Weighted Crunch"],
+              },
+              {
+                id: "vs_h_abs_b",
+                name: "Hanging Knee Raise",
+                muscleGroup: "Abs",
+                sets: 3,
+                repRange: "12–20",
+                restSeconds: 60,
+                alternatives: ["Captain's Chair Raise", "Reverse Crunch"],
+              },
+            ],
+          },
         ],
       },
     ],
@@ -1220,6 +1281,7 @@ export function createSeedPrograms(): WorkoutProgram[] {
               {
                 id: "ht_ua1_ex",
                 name: "Barbell Bench Press",
+                heavy: true,
                 muscleGroup: "Chest",
                 sets: 4,
                 repRange: "4–6",
@@ -1235,6 +1297,7 @@ export function createSeedPrograms(): WorkoutProgram[] {
               {
                 id: "ht_ua2_ex",
                 name: "Pendlay Row",
+                heavy: true,
                 muscleGroup: "Back",
                 sets: 4,
                 repRange: "5–8",
@@ -1250,6 +1313,7 @@ export function createSeedPrograms(): WorkoutProgram[] {
               {
                 id: "ht_ua3_ex",
                 name: "Standing Barbell Press",
+                heavy: true,
                 muscleGroup: "Shoulders",
                 sets: 3,
                 repRange: "6–8",
@@ -1296,6 +1360,7 @@ export function createSeedPrograms(): WorkoutProgram[] {
               {
                 id: "ht_q1_ex",
                 name: "Barbell Back Squat",
+                heavy: true,
                 muscleGroup: "Quads",
                 sets: 4,
                 repRange: "5–6",
@@ -1466,6 +1531,7 @@ export function createSeedPrograms(): WorkoutProgram[] {
               {
                 id: "ht_h1_ex",
                 name: "Barbell Deadlift",
+                heavy: true,
                 muscleGroup: "Hamstrings",
                 sets: 4,
                 repRange: "3–5",
@@ -1531,6 +1597,32 @@ export function createSeedPrograms(): WorkoutProgram[] {
               },
             ],
           },
+          {
+            id: "ht_h_abs",
+            technique: "superset",
+            title: "Core Finisher",
+            restSeconds: 60,
+            exercises: [
+              {
+                id: "ht_h_abs_a",
+                name: "Cable Crunch",
+                muscleGroup: "Abs",
+                sets: 3,
+                repRange: "12–15",
+                restSeconds: 60,
+                alternatives: ["Ab Wheel Rollout", "Weighted Crunch"],
+              },
+              {
+                id: "ht_h_abs_b",
+                name: "Hanging Knee Raise",
+                muscleGroup: "Abs",
+                sets: 3,
+                repRange: "12–20",
+                restSeconds: 60,
+                alternatives: ["Captain's Chair Raise", "Reverse Crunch"],
+              },
+            ],
+          },
         ],
       },
     ],
@@ -1560,6 +1652,7 @@ export function createSeedPrograms(): WorkoutProgram[] {
               {
                 id: "ge_c1_ex",
                 name: "Flat Barbell Bench Press",
+                heavy: true,
                 muscleGroup: "Chest",
                 sets: 4,
                 repRange: "6–8",
@@ -1646,6 +1739,22 @@ export function createSeedPrograms(): WorkoutProgram[] {
             ],
           },
           {
+            id: "ge_b4",
+            technique: "normal",
+            restSeconds: 105,
+            exercises: [
+              {
+                id: "ge_b4_ex",
+                name: "Seated Cable Row",
+                muscleGroup: "Back",
+                sets: 3,
+                repRange: "10–12",
+                restSeconds: 105,
+                alternatives: ["Chest-Supported Row", "Machine Row"],
+              },
+            ],
+          },
+          {
             id: "ge_b3",
             technique: "rest-pause",
             restSeconds: 90,
@@ -1677,6 +1786,7 @@ export function createSeedPrograms(): WorkoutProgram[] {
               {
                 id: "ge_s1_ex",
                 name: "Standing Barbell Press",
+                heavy: true,
                 muscleGroup: "Shoulders",
                 sets: 3,
                 repRange: "6–8",
@@ -1739,6 +1849,22 @@ export function createSeedPrograms(): WorkoutProgram[] {
             ],
           },
           {
+            id: "ge_q4",
+            technique: "normal",
+            restSeconds: 120,
+            exercises: [
+              {
+                id: "ge_q4_ex",
+                name: "Leg Press (Narrow/Low)",
+                muscleGroup: "Quads",
+                sets: 3,
+                repRange: "10–15",
+                restSeconds: 120,
+                alternatives: ["Bulgarian Split Squat", "Smith Machine Squat"],
+              },
+            ],
+          },
+          {
             id: "ge_q2",
             technique: "drop",
             restSeconds: 90,
@@ -1775,60 +1901,6 @@ export function createSeedPrograms(): WorkoutProgram[] {
                 sets: 3,
                 repRange: "15–20",
                 restSeconds: 75,
-              },
-            ],
-          },
-        ],
-      },
-      {
-        id: "ge_hams_glutes",
-        name: "Hams & Glutes",
-        focus: "Deadlift, Hamstrings, Glutes & Adductors",
-        groups: [
-          {
-            id: "ge_h1",
-            technique: "straight",
-            restSeconds: 180,
-            exercises: [
-              {
-                id: "ge_h1_ex",
-                name: "Barbell Deadlift",
-                muscleGroup: "Hamstrings",
-                sets: 3,
-                repRange: "5–6",
-                restSeconds: 180,
-              },
-            ],
-          },
-          {
-            id: "ge_h2",
-            technique: "giant",
-            title: "Hams, Glutes & Adductors Tri-Set",
-            restSeconds: 120,
-            exercises: [
-              {
-                id: "ge_h2_a",
-                name: "Seated Leg Curl",
-                muscleGroup: "Hamstrings",
-                sets: 3,
-                repRange: "10–12",
-                restSeconds: 120,
-              },
-              {
-                id: "ge_h2_b",
-                name: "Barbell Hip Thrust",
-                muscleGroup: "Glutes",
-                sets: 3,
-                repRange: "10–12",
-                restSeconds: 120,
-              },
-              {
-                id: "ge_h2_c",
-                name: "Hip Adductor Machine",
-                muscleGroup: "Adductors",
-                sets: 3,
-                repRange: "12–15",
-                restSeconds: 120,
               },
             ],
           },
@@ -1893,6 +1965,87 @@ export function createSeedPrograms(): WorkoutProgram[] {
                 repRange: "10–12",
                 restSeconds: 75,
                 restPauseSegments: 2,
+              },
+            ],
+          },
+        ],
+      },
+      {
+        id: "ge_hams_glutes",
+        name: "Hams & Glutes",
+        focus: "Deadlift, Hamstrings, Glutes & Adductors",
+        groups: [
+          {
+            id: "ge_h1",
+            technique: "straight",
+            restSeconds: 180,
+            exercises: [
+              {
+                id: "ge_h1_ex",
+                name: "Barbell Deadlift",
+                heavy: true,
+                muscleGroup: "Hamstrings",
+                sets: 3,
+                repRange: "5–6",
+                restSeconds: 180,
+              },
+            ],
+          },
+          {
+            id: "ge_h2",
+            technique: "giant",
+            title: "Hams, Glutes & Adductors Tri-Set",
+            restSeconds: 120,
+            exercises: [
+              {
+                id: "ge_h2_a",
+                name: "Seated Leg Curl",
+                muscleGroup: "Hamstrings",
+                sets: 3,
+                repRange: "10–12",
+                restSeconds: 120,
+              },
+              {
+                id: "ge_h2_b",
+                name: "Barbell Hip Thrust",
+                muscleGroup: "Glutes",
+                sets: 3,
+                repRange: "10–12",
+                restSeconds: 120,
+              },
+              {
+                id: "ge_h2_c",
+                name: "Hip Adductor Machine",
+                muscleGroup: "Adductors",
+                sets: 3,
+                repRange: "12–15",
+                restSeconds: 120,
+              },
+            ],
+          },
+          {
+            id: "ge_h_abs",
+            technique: "superset",
+            title: "Core Finisher",
+            restSeconds: 60,
+            exercises: [
+              {
+                id: "ge_h_abs_a",
+                name: "Cable Crunch",
+                muscleGroup: "Abs",
+                sets: 3,
+                repRange: "12–15",
+                restSeconds: 60,
+                alternatives: ["Ab Wheel Rollout", "Weighted Crunch"],
+              },
+              {
+                id: "ge_h_abs_b",
+                name: "Hanging Knee Raise",
+                muscleGroup: "Abs",
+                sets: 3,
+                repRange: "12–20",
+                restSeconds: 60,
+                alternatives: ["Captain's Chair Raise", "Reverse Crunch"],
               },
             ],
           },

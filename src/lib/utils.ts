@@ -5,6 +5,7 @@ import type {
   SetEntry,
   Unit,
   WeekNumber,
+  WeekPhase,
   WorkoutDay,
   WorkoutProgram,
   WorkoutSession,
@@ -177,6 +178,12 @@ export function calcDayPlannedSets(day: WorkoutDay): number {
   return total;
 }
 
+/** The week's effort target, held at 1–2 RIR for heavy barbell lifts. */
+export function getRirTarget(phase: WeekPhase, heavy?: boolean): string {
+  const lowest = phase.rirTarget.match(/\d+/);
+  return heavy && lowest && Number(lowest[0]) < 1 ? "1–2 RIR" : phase.rirTarget;
+}
+
 export function buildSetsForExercise(
   technique: WorkoutProgram["days"][number]["groups"][number]["technique"],
   setsCount: number,
@@ -326,14 +333,20 @@ export function createSessionFromDay(
     }
   }
 
+  const easyWeek = program.weekPhases.find((p) => p.week === week)?.halfSets ?? false;
+  // Halving odd set counts: round up for one group, down for the next, so the day averages half
+  let roundUp = true;
   const exercises: SessionExerciseLog[] = [];
   for (const group of day.groups) {
+    const halve = roundUp ? Math.ceil : Math.floor;
+    if (group.exercises.some((e) => e.sets > 1 && e.sets % 2 === 1)) roundUp = !roundUp;
     for (const ex of group.exercises) {
       const prevSets = lastByName.get(ex.name.trim().toLowerCase());
       exercises.push({
         exerciseId: ex.id,
         name: ex.name,
         muscleGroup: ex.muscleGroup,
+        heavy: ex.heavy,
         technique: group.technique,
         groupId: group.id,
         groupTitle: group.title,
@@ -343,8 +356,8 @@ export function createSessionFromDay(
         notes: ex.notes,
         alternatives: ex.alternatives,
         sets: buildSetsForExercise(
-          group.technique,
-          ex.sets,
+          easyWeek ? "normal" : group.technique,
+          easyWeek ? Math.max(1, halve(ex.sets / 2)) : ex.sets,
           ex.repRange,
           group.technique === "superset" || group.technique === "giant" ? group.restSeconds : ex.restSeconds,
           {

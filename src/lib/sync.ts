@@ -24,6 +24,8 @@ export type SyncState =
 
 export interface SyncStatus {
   state: SyncState;
+  /** Whether this device's workouts may be shown. Remembered, so it holds while offline. */
+  signedIn: boolean;
   user: SyncUser | null;
   lastSyncedAt: number | null;
   message: string | null;
@@ -33,14 +35,27 @@ interface SyncHooks {
   /** Write any debounced edits so they are included in the upload. */
   flushLocal: () => Promise<void>;
   onRemoteChange: (state: HydratedState) => void;
+  /** Another account took over this device: drop everything held in memory. */
+  onAccountSwitch: (state: HydratedState) => void;
 }
 
 /** Stay well under the 4.5 MB request limit on Vercel. */
 const MAX_BATCH_CHARS = 1_000_000;
 const PUSH_DELAY_MS = 4_000;
 
+const SIGNED_IN_KEY = "art-workout-signed-in";
+
+function readSignedIn(): boolean {
+  try {
+    return typeof window !== "undefined" && window.localStorage.getItem(SIGNED_IN_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
 let status: SyncStatus = {
   state: "checking",
+  signedIn: readSignedIn(),
   user: null,
   lastSyncedAt: null,
   message: null,
@@ -54,6 +69,16 @@ let pushTimer: ReturnType<typeof setTimeout> | null = null;
 function setStatus(patch: Partial<SyncStatus>): void {
   status = { ...status, ...patch };
   listeners.forEach((l) => l());
+}
+
+function setSignedIn(signedIn: boolean): void {
+  try {
+    if (signedIn) window.localStorage.setItem(SIGNED_IN_KEY, "1");
+    else window.localStorage.removeItem(SIGNED_IN_KEY);
+  } catch {
+    // Storage blocked: sign-in then lasts until the page is closed
+  }
+  if (status.signedIn !== signedIn) setStatus({ signedIn });
 }
 
 export function subscribeSyncStatus(listener: () => void): () => void {
@@ -103,30 +128,32 @@ async function exchange(userId: string): Promise<{ changed: boolean; rejected: n
 }
 
 async function runSync(identify: boolean): Promise<void> {
-  if (!canSync()) {
-    setStatus({ state: "unavailable", message: "This browser is blocking app storage." });
-    return;
-  }
-  const meta = await getSyncMeta();
-  // Never contact the server for people who don't use cloud sync
-  if (!meta && !identify) return;
-
+  let user = status.user;
   try {
-    setStatus({ state: status.user ? "syncing" : "checking", message: null });
-    let user = status.user;
+    const meta = await getSyncMeta();
+    setStatus({ state: user ? "syncing" : "checking", message: null });
     if (!user || identify) {
       user = (await call<{ user: SyncUser }>()).user;
       setStatus({ user });
     }
+    if (!canSync()) {
+      setSignedIn(true);
+      setStatus({ state: "unavailable", message: "This browser is blocking app storage." });
+      return;
+    }
     if (meta && meta.userId !== user.id) {
+      setSignedIn(false);
       setStatus({ state: "other-account" });
       return;
     }
     setStatus({ state: "syncing" });
+    if (meta) setSignedIn(true);
     await hooks?.flushLocal();
     if (!meta) await linkAccount(user.id);
     const { changed, rejected } = await exchange(user.id);
     if (changed) hooks?.onRemoteChange(await loadAndSeedDatabase());
+    // On a first sign-in, open the app only now so it starts with the account's workouts
+    setSignedIn(true);
     setStatus({
       state: "synced",
       lastSyncedAt: Date.now(),
@@ -134,12 +161,21 @@ async function runSync(identify: boolean): Promise<void> {
     });
   } catch (err) {
     if (err instanceof HttpError && err.status === 401) {
+      setSignedIn(false);
       setStatus({ state: "signed-out", user: null });
-    } else if (err instanceof HttpError && err.status === 503 && !status.user) {
-      setStatus({ state: "unavailable", message: err.message });
-    } else if (err instanceof HttpError && err.status === 409) {
+      return;
+    }
+    if (err instanceof HttpError && err.status === 409) {
       // Another tab signed in to a different account
+      setSignedIn(false);
       setStatus({ state: "other-account", user: null });
+      return;
+    }
+    // Signed in, but the first sync failed: let them in and retry later
+    if (user && (await getSyncMeta().catch(() => null))?.userId === user.id) setSignedIn(true);
+
+    if (err instanceof HttpError && err.status === 503 && !status.user) {
+      setStatus({ state: "unavailable", message: err.message });
     } else if (err instanceof TypeError || !navigator.onLine) {
       setStatus({ state: "offline" });
     } else {
@@ -178,11 +214,13 @@ export async function syncNow(identify = false): Promise<void> {
 export async function switchToCurrentAccount(): Promise<void> {
   const { user } = await call<{ user: SyncUser }>();
   if (running) await running;
+  await hooks?.flushLocal(); // so no late save lands in the new account
   await resetForAccount(user.id);
+  // Clear the previous account's workouts from memory before the app unlocks
+  hooks?.onAccountSwitch(await loadAndSeedDatabase());
   setStatus({ user });
   await syncNow();
-  // Restores starter programs locally if the account had none
-  hooks?.onRemoteChange(await loadAndSeedDatabase());
+  // Upload starter programs if the account had none
   await enqueueMissing();
   await syncNow();
 }
@@ -190,7 +228,9 @@ export async function switchToCurrentAccount(): Promise<void> {
 export async function signOut(): Promise<void> {
   await syncNow();
   const { authClient } = await import("./auth-client");
-  await authClient.signOut();
+  const { error } = await authClient.signOut();
+  if (error) throw new Error(error.message || "Could not sign out. Check your connection.");
+  setSignedIn(false);
   setStatus({ state: "signed-out", user: null, message: null });
 }
 
@@ -199,7 +239,7 @@ export function startSync(next: SyncHooks): () => void {
   const onVisible = () => {
     if (document.visibilityState === "visible" && status.state !== "signed-out") void syncNow();
   };
-  const onOnline = () => void syncNow();
+  const onOnline = () => void syncNow(!status.user);
   const stopListening = onLocalChange(() => {
     if (status.state === "signed-out" || status.state === "other-account") return;
     if (pushTimer) clearTimeout(pushTimer);
@@ -207,7 +247,7 @@ export function startSync(next: SyncHooks): () => void {
   });
   document.addEventListener("visibilitychange", onVisible);
   window.addEventListener("online", onOnline);
-  void syncNow();
+  void syncNow(true);
 
   return () => {
     hooks = null;

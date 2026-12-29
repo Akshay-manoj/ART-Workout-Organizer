@@ -1,6 +1,13 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import {
   Calendar,
   Dumbbell,
@@ -41,7 +48,8 @@ import {
   triggerHaptic,
   uid,
 } from "@/lib/utils";
-import { startSync } from "@/lib/sync";
+import { getSyncStatus, startSync, subscribeSyncStatus } from "@/lib/sync";
+import { SignInGate } from "./SignInGate";
 import { PwaRegister } from "./PwaRegister";
 import { WorkoutView } from "./WorkoutView";
 import { PlanView } from "./PlanView";
@@ -68,6 +76,7 @@ const TABS: { id: AppTab; label: string; icon: React.ComponentType<{ className?:
 ];
 
 export function AppShell() {
+  const { signedIn } = useSyncExternalStore(subscribeSyncStatus, getSyncStatus, getSyncStatus);
   const [ready, setReady] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [slowLoad, setSlowLoad] = useState(false);
@@ -197,6 +206,18 @@ export function AppShell() {
           );
           return [...unsaved, ...state.sessions.map((s) => pending.get(s.id) ?? s)];
         });
+      },
+      onAccountSwitch: (state) => {
+        if (saveDebounceRef.current) clearTimeout(saveDebounceRef.current);
+        saveDebounceRef.current = null;
+        pendingSavesRef.current.clear();
+        setPrograms(state.programs);
+        setCycles(state.cycles);
+        setSettings(state.settings);
+        setSessions(state.sessions);
+        setActiveSessionId(null);
+        setEditorTarget(null);
+        setTimer(null);
       },
     });
   }, [ready, flushPendingSaves]);
@@ -622,6 +643,8 @@ export function AppShell() {
       </div>
     );
   }
+
+  if (!signedIn) return <SignInGate />;
 
   const currentPhase =
     activeProgram.weekPhases.find((p) => p.week === settings.selectedWeek) ??

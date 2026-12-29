@@ -367,6 +367,21 @@ export function ProgramEditorModal({
                     }
                     className="w-full resize-none rounded-lg border border-[#293532] bg-[#161e1c] px-2.5 py-1.5 text-[11px] text-[#a5b4ae] outline-none focus:border-[#18b77a]"
                   />
+                  <label className="mt-2 flex items-center gap-2 text-xs text-[#a5b4ae]">
+                    <input
+                      type="checkbox"
+                      checked={phase.halfSets ?? false}
+                      onChange={(e) =>
+                        setWeekPhases((prev) =>
+                          prev.map((p, i) =>
+                            i === idx ? { ...p, halfSets: e.target.checked } : p
+                          )
+                        )
+                      }
+                      className="accent-[#18b77a]"
+                    />
+                    Easy week (about half the sets, no drops or rest-pause)
+                  </label>
                 </div>
               ))}
             </div>
