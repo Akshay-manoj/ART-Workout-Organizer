@@ -1,12 +1,18 @@
-const CACHE_NAME = "art-workout-pwa-v6";
+const CACHE_NAME = "art-workout-pwa-v7";
 const APP_SHELL = ["/", "/manifest.webmanifest", "/icons/icon-192.png", "/icons/icon-512.png"];
 
+// Cache the shell plus the JS/CSS its HTML references. The first visit loads those before
+// this worker is in control, so without this the app would not start offline until a revisit.
+async function precache() {
+  const cache = await caches.open(CACHE_NAME);
+  await cache.addAll(APP_SHELL);
+  const html = await (await cache.match("/")).text();
+  const assets = new Set(html.match(/\/_next\/static\/[^"'\\\s)<>]+/g) || []);
+  await Promise.all([...assets].map((url) => cache.add(url).catch(() => undefined)));
+}
+
 self.addEventListener("install", (event) => {
-  event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => {
-      return cache.addAll(APP_SHELL).catch(() => undefined);
-    })
-  );
+  event.waitUntil(precache().catch(() => undefined));
   self.skipWaiting();
 });
 

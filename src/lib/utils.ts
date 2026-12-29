@@ -78,9 +78,27 @@ export function parseNum(val: string): number {
   return Number.isFinite(n) && n > 0 ? n : 0;
 }
 
-export function convertWeight(valueKg: number, unit: Unit): number {
-  if (unit === "kg") return valueKg;
-  return valueKg * 2.20462262;
+const LB_PER_KG = 2.20462262;
+
+export function convertWeight(value: number, from: Unit, to: Unit): number {
+  if (from === to) return value;
+  return from === "kg" ? value * LB_PER_KG : value / LB_PER_KG;
+}
+
+/** Convert an entered weight, leaving blanks and same-unit values untouched. */
+export function convertWeightText(weight: string, from: Unit, to: Unit): string {
+  const value = parseNum(weight);
+  if (from === to || value === 0) return weight;
+  const rounded = Math.round(convertWeight(value, from, to) * 100) / 100;
+  // Absorb rounding error so 135 lb -> kg -> lb returns 135, not 134.99
+  const half = Math.round(rounded * 2) / 2;
+  return String(to === "lb" && Math.abs(rounded - half) < 0.012 ? half : rounded);
+}
+
+/** Keep digits and one decimal point; accepts a comma as the decimal separator. */
+export function sanitizeDecimal(input: string): string {
+  const [whole, ...rest] = input.replace(/,/g, ".").replace(/[^0-9.]/g, "").split(".");
+  return rest.length > 0 ? `${whole}.${rest.join("")}` : whole;
 }
 
 export function formatWeightValue(val: number): string {
@@ -88,12 +106,6 @@ export function formatWeightValue(val: number): string {
   return val % 1 === 0 ? val.toFixed(0) : val.toFixed(1);
 }
 
-/**
- * Storage uses the user's entered weight directly in the active unit snapshot
- * OR converts seamlessly when unit toggles? Keeping entered values untouched
- * avoids surprising rounding shifts inside the gym input boxes; display helpers
- * label with the active unit.
- */
 export function roundToIncrement(weight: number, unit: Unit): string {
   if (!Number.isFinite(weight) || weight <= 0) return "";
   const inc = unit === "kg" ? 2.5 : 5;
@@ -107,8 +119,8 @@ export function estimateE1RM(weight: number, reps: number): number {
   return weight * (1 + reps / 30);
 }
 
-export function calcSessionVolume(session: WorkoutSession): number {
-  return session.exercises.reduce((sum, ex) => {
+export function calcSessionVolume(session: WorkoutSession, unit: Unit): number {
+  const total = session.exercises.reduce((sum, ex) => {
     return (
       sum +
       ex.sets.reduce((s, set) => {
@@ -117,6 +129,21 @@ export function calcSessionVolume(session: WorkoutSession): number {
       }, 0)
     );
   }, 0);
+  return convertWeight(total, session.unit ?? unit, unit);
+}
+
+/** Re-express every set weight in another unit. */
+export function convertSessionUnit(session: WorkoutSession, unit: Unit): WorkoutSession {
+  const from = session.unit ?? unit;
+  if (from === unit) return { ...session, unit };
+  return {
+    ...session,
+    unit,
+    exercises: session.exercises.map((ex) => ({
+      ...ex,
+      sets: ex.sets.map((s) => ({ ...s, weight: convertWeightText(s.weight, from, unit) })),
+    })),
+  };
 }
 
 export function calcSessionSetStats(session: WorkoutSession): {
@@ -273,7 +300,8 @@ export function createSessionFromDay(
   cycle: ProgramCycle,
   day: WorkoutDay,
   week: WeekNumber,
-  previousSessions: WorkoutSession[]
+  previousSessions: WorkoutSession[],
+  unit: Unit
 ): WorkoutSession {
   const now = new Date().toISOString();
 
@@ -287,7 +315,13 @@ export function createSessionFromDay(
     for (const ex of s.exercises) {
       const key = ex.name.trim().toLowerCase();
       if (!lastByName.has(key) && ex.sets.some((st) => st.completed)) {
-        lastByName.set(key, ex.sets);
+        lastByName.set(
+          key,
+          ex.sets.map((st) => ({
+            ...st,
+            weight: convertWeightText(st.weight, s.unit ?? unit, unit),
+          }))
+        );
       }
     }
   }
@@ -332,6 +366,7 @@ export function createSessionFromDay(
     dayId: day.id,
     dayName: day.name,
     week,
+    unit,
     startedAt: now,
     updatedAt: now,
     status: "in_progress",
@@ -339,8 +374,10 @@ export function createSessionFromDay(
   };
 }
 
+/** A week is complete once every training day in the program has a finished workout. */
 export function getCycleProgress(
   cycle: ProgramCycle | undefined,
+  program: WorkoutProgram | undefined,
   sessions: WorkoutSession[]
 ): {
   completedWeeks: WeekNumber[];
@@ -362,11 +399,12 @@ export function getCycleProgress(
   const sessionsInCycle = sessions.filter(
     (s) => s.cycleId === cycle.id && s.status === "completed"
   );
-  const weekSet = new Set<WeekNumber>();
-  for (const s of sessionsInCycle) {
-    weekSet.add(s.week);
-  }
-  const completedWeeks = ([1, 2, 3, 4] as WeekNumber[]).filter((w) => weekSet.has(w));
+  // Days without exercises can't be logged, so they don't hold a week back
+  const requiredDays = (program?.days ?? []).filter((d) => calcDayPlannedSets(d) > 0);
+  const finished = new Set(sessionsInCycle.map((s) => `${s.week}:${s.dayId}`));
+  const completedWeeks = ([1, 2, 3, 4] as WeekNumber[]).filter(
+    (w) => requiredDays.length > 0 && requiredDays.every((d) => finished.has(`${w}:${d.id}`))
+  );
   const startMs = new Date(cycle.startDate).getTime();
   const daysElapsed = Math.max(0, Math.floor((Date.now() - startMs) / 86400000));
   const isComplete = completedWeeks.length === 4 || daysElapsed >= 28;
@@ -383,6 +421,7 @@ export function getCycleProgress(
 export function getPreviousPerformanceForExercise(
   exerciseName: string,
   sessions: WorkoutSession[],
+  unit: Unit,
   excludeSessionId?: string
 ): { date: string; summary: string; bestWeight: number; sets: SetEntry[] } | null {
   const key = exerciseName.trim().toLowerCase();
@@ -395,7 +434,12 @@ export function getPreviousPerformanceForExercise(
       (ex) => ex.name.trim().toLowerCase() === key && ex.sets.some((st) => st.completed)
     );
     if (match) {
-      const done = match.sets.filter((st) => st.completed);
+      const done = match.sets
+        .filter((st) => st.completed)
+        .map((st) => ({
+          ...st,
+          weight: convertWeightText(st.weight, s.unit ?? unit, unit),
+        }));
       const summary = done
         .slice(0, 4)
         .map((st) => `${st.weight || "0"}×${st.reps || "0"}`)
@@ -412,27 +456,45 @@ export function getPreviousPerformanceForExercise(
   return null;
 }
 
-export function playTimerChime(): void {
+let audioCtx: AudioContext | null = null;
+
+/**
+ * Create/resume the shared audio context. Must be called from a tap handler:
+ * mobile browsers keep contexts created outside a user gesture suspended.
+ */
+export function primeTimerAudio(): void {
   try {
     if (typeof window === "undefined") return;
     const AudioCtx =
       window.AudioContext ||
       (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
     if (!AudioCtx) return;
-    const ctx = new AudioCtx();
+    audioCtx ??= new AudioCtx();
+    if (audioCtx.state !== "running") audioCtx.resume().catch(() => undefined);
+  } catch {
+    // Ignore audio errors on restricted mobile contexts
+  }
+}
+
+export function playTimerChime(): void {
+  try {
+    primeTimerAudio();
+    if (!audioCtx) return;
+    const ctx = audioCtx;
     const notes = [880, 1174.66];
     notes.forEach((freq, idx) => {
       const osc = ctx.createOscillator();
       const gain = ctx.createGain();
+      const at = ctx.currentTime + idx * 0.14;
       osc.type = "sine";
-      osc.frequency.setValueAtTime(freq, ctx.currentTime + idx * 0.14);
-      gain.gain.setValueAtTime(0.001, ctx.currentTime + idx * 0.14);
-      gain.gain.exponentialRampToValueAtTime(0.16, ctx.currentTime + idx * 0.14 + 0.02);
-      gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + idx * 0.14 + 0.25);
+      osc.frequency.setValueAtTime(freq, at);
+      gain.gain.setValueAtTime(0.001, at);
+      gain.gain.exponentialRampToValueAtTime(0.16, at + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.001, at + 0.25);
       osc.connect(gain);
       gain.connect(ctx.destination);
-      osc.start(ctx.currentTime + idx * 0.14);
-      osc.stop(ctx.currentTime + idx * 0.14 + 0.28);
+      osc.start(at);
+      osc.stop(at + 0.28);
     });
   } catch {
     // Ignore audio errors on restricted mobile contexts

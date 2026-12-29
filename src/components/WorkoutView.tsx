@@ -37,6 +37,7 @@ import {
   getPreviousPerformanceForExercise,
   parseNum,
   roundToIncrement,
+  sanitizeDecimal,
   uid,
 } from "@/lib/utils";
 
@@ -71,7 +72,7 @@ export function WorkoutView({
   selectedDay,
   activeSession,
   allSessions,
-  unit,
+  unit: displayUnit,
   completedWeeks,
   onSelectWeek,
   onSelectDay,
@@ -80,6 +81,11 @@ export function WorkoutView({
   onStartFreshSession,
   onTriggerRest,
 }: WorkoutViewProps) {
+  // Edit a log in the unit it was recorded in
+  const unit = activeSession.unit ?? displayUnit;
+  // A log opened from History may belong to an earlier block
+  const isPastBlock = activeSession.cycleId !== cycle.id;
+
   const [swapTarget, setSwapTarget] = useState<SessionExerciseLog | null>(null);
   const [customSwapName, setCustomSwapName] = useState("");
   const [showFinishConfirm, setShowFinishConfirm] = useState(false);
@@ -167,9 +173,7 @@ export function WorkoutView({
           );
           return;
         }
-        if (targetSet.restSeconds > 0) {
-          onTriggerRest(targetSet.restSeconds, `${targetEx.name} complete`, false);
-        }
+        onTriggerRest(targetEx.restSeconds, `${targetEx.name} complete`, false);
         return;
       }
 
@@ -180,9 +184,7 @@ export function WorkoutView({
           // No rest between drops — go straight down!
           return;
         }
-        if (targetSet.restSeconds > 0) {
-          onTriggerRest(targetSet.restSeconds, targetEx.name, false);
-        }
+        onTriggerRest(targetEx.restSeconds, targetEx.name, false);
         return;
       }
 
@@ -221,7 +223,7 @@ export function WorkoutView({
       let label = "";
       let suggestedWeight = lastAny?.weight ?? "";
       let targetReps = ex.repRange;
-      let restSeconds = ex.restSeconds;
+      const restSeconds = ex.restSeconds;
       let round = (lastWorking?.round ?? 0) + 1;
 
       if (kind === "drop") {
@@ -230,14 +232,12 @@ export function WorkoutView({
         const prevW = parseNum(lastAny?.weight ?? "");
         suggestedWeight = prevW > 0 ? roundToIncrement(prevW * 0.8, unit) : "";
         targetReps = "AMRAP";
-        restSeconds = ex.restSeconds;
         round = lastWorking?.round ?? 1;
       } else if (kind === "rest-pause") {
         const rpCount = ex.sets.filter((s) => s.kind === "rest-pause").length;
         label = `RP${rpCount + 1}`;
         suggestedWeight = lastWorking?.weight ?? lastAny?.weight ?? "";
         targetReps = "3–6";
-        restSeconds = ex.restPauseSeconds ?? 15;
         round = lastWorking?.round ?? 1;
       } else {
         const workingCount = ex.sets.filter((s) => s.kind === "working").length;
@@ -322,18 +322,19 @@ export function WorkoutView({
   const handleConfirmSwap = (newName: string) => {
     const trimmed = newName.trim();
     if (!swapTarget || !trimmed) return;
-    const prev = getPreviousPerformanceForExercise(trimmed, allSessions, activeSession.id);
+    const prev = getPreviousPerformanceForExercise(trimmed, allSessions, unit, activeSession.id);
     const nextExercises = activeSession.exercises.map((ex) => {
       if (ex.exerciseId !== swapTarget.exerciseId) return ex;
       return {
         ...ex,
         swappedFrom: ex.swappedFrom ?? ex.name,
         name: trimmed,
-        sets: ex.sets.map((s, idx) =>
-          !s.completed && prev?.sets[idx]
-            ? { ...s, weight: prev.sets[idx].weight, reps: prev.sets[idx].reps }
-            : s
-        ),
+        // The old exercise's loads don't carry over to a different movement
+        sets: ex.sets.map((s) => {
+          if (s.completed) return s;
+          const match = prev?.sets.find((p) => p.kind === s.kind && p.label === s.label);
+          return { ...s, weight: match?.weight ?? "", reps: match?.reps ?? "" };
+        }),
       };
     });
     onUpdateSession({
@@ -350,7 +351,7 @@ export function WorkoutView({
     block: GroupedExerciseBlock,
     codeLabel?: string
   ) => {
-    const prev = getPreviousPerformanceForExercise(ex.name, allSessions, activeSession.id);
+    const prev = getPreviousPerformanceForExercise(ex.name, allSessions, unit, activeSession.id);
     const firstWorkingWeight = ex.sets.find((s) => s.kind === "working")?.weight ?? "";
     const meta = TECHNIQUE_META[ex.technique];
     const isGrouped = block.technique === "superset" || block.technique === "giant";
@@ -514,7 +515,7 @@ export function WorkoutView({
                     placeholder={isDrop && prevWeight > 0 ? roundToIncrement(prevWeight * 0.8, unit) : "0"}
                     onChange={(e) =>
                       updateExerciseSet(ex.exerciseId, s.id, {
-                        weight: e.target.value.replace(/[^0-9.]/g, ""),
+                        weight: sanitizeDecimal(e.target.value),
                       })
                     }
                     className={`h-[42px] w-full rounded-xl border px-2.5 text-sm font-semibold text-[#f2f6f5] outline-none transition placeholder:text-[#4e5b56] focus:border-[#18b77a] ${
@@ -552,7 +553,7 @@ export function WorkoutView({
                     placeholder="RIR"
                     onChange={(e) =>
                       updateExerciseSet(ex.exerciseId, s.id, {
-                        rir: e.target.value.replace(/[^0-9.]/g, "").slice(0, 3),
+                        rir: sanitizeDecimal(e.target.value).slice(0, 3),
                       })
                     }
                     className={`h-[42px] w-full rounded-xl border px-1 text-center text-xs font-medium text-[#d8e3df] outline-none transition placeholder:text-[#55635e] focus:border-[#18b77a] ${
@@ -645,7 +646,7 @@ export function WorkoutView({
     );
   };
 
-  const sessionVolume = calcSessionVolume(activeSession);
+  const sessionVolume = calcSessionVolume(activeSession, unit);
   const isCompletedSession = activeSession.status === "completed";
 
   return (
@@ -696,7 +697,7 @@ export function WorkoutView({
         {/* Day Pills */}
         <div className="no-scrollbar mt-4 flex items-center gap-2 overflow-x-auto pb-1">
           {program.days.map((day) => {
-            const isActive = day.id === selectedDay.id;
+            const isActive = !isPastBlock && day.id === selectedDay.id;
             const isDayDone = completedDaysForWeek.has(day.id);
             return (
               <button
@@ -746,6 +747,14 @@ export function WorkoutView({
         </div>
       </section>
 
+      {isPastBlock && !isCompletedSession && (
+        <p className="rounded-2xl border border-[#4d3d20] bg-[#1e180f] px-4 py-3 text-xs text-[#eab459]">
+          Unfinished log from an earlier block: {activeSession.programName} · Week{" "}
+          {activeSession.week} · {activeSession.dayName}. Tap a day above to return to your
+          current block.
+        </p>
+      )}
+
       {/* Completed Session Banner */}
       {isCompletedSession && (
         <div className="flex items-center justify-between gap-3 rounded-2xl border border-[#1f5642] bg-[#0f241c] px-4 py-3">
@@ -756,7 +765,8 @@ export function WorkoutView({
                 Workout saved to History
               </p>
               <p className="text-[11px] text-[#7fb9a2]">
-                Week {selectedWeek} · {selectedDay.name} ·{" "}
+                {isPastBlock ? `${activeSession.programName} · ` : ""}
+                Week {activeSession.week} · {activeSession.dayName} ·{" "}
                 {Math.round(sessionVolume).toLocaleString()} {unit} volume
               </p>
             </div>
@@ -860,7 +870,8 @@ export function WorkoutView({
             <button
               type="button"
               onClick={() => setShowFinishConfirm(true)}
-              className="flex flex-1 items-center justify-center gap-2 rounded-xl bg-[#18b77a] px-4 py-3 text-sm font-bold text-[#051a11] transition hover:bg-[#1ed08b] active:scale-[0.98]"
+              disabled={doneSets === 0}
+              className="disabled:cursor-not-allowed disabled:opacity-40 flex flex-1 items-center justify-center gap-2 rounded-xl bg-[#18b77a] px-4 py-3 text-sm font-bold text-[#051a11] transition hover:bg-[#1ed08b] active:scale-[0.98]"
             >
               <Sparkles className="h-4 w-4" />
               Finish & Save Workout ({doneSets}/{totalSets} sets)
@@ -951,10 +962,10 @@ export function WorkoutView({
         <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/75 p-3 sm:items-center">
           <div className="w-full max-w-md rounded-2xl border border-[#283430] bg-[#101514] p-5 shadow-2xl">
             <h3 className="text-lg font-bold text-[#f2f6f5]">
-              Complete {selectedDay.name}?
+              Complete {activeSession.dayName}?
             </h3>
             <p className="mt-1 text-sm text-[#8c9a95]">
-              Saving Week {selectedWeek} · Cycle #{cycle.cycleNumber} to IndexedDB history.
+              Saving Week {activeSession.week} · {activeSession.programName} to your history.
             </p>
             <div className="mt-4 grid grid-cols-2 gap-2.5">
               <div className="rounded-xl border border-[#222d2a] bg-[#141b19] p-3">

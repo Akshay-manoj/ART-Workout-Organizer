@@ -118,6 +118,8 @@ export interface WorkoutSession {
   dayId: string;
   dayName: string;
   week: WeekNumber;
+  /** Unit the set weights were entered in. Stamped on load for older logs. */
+  unit?: Unit;
   startedAt: string;
   updatedAt: string;
   completedAt?: string;
@@ -135,6 +137,8 @@ export interface AppSettings {
   soundEnabled: boolean;
   autoRestTimer: boolean;
   planSlots?: PlanBlockSlot[];
+  /** Last one-off data migration applied (see MIGRATION_VERSION in db.ts). */
+  migrationVersion?: number;
 }
 
 export interface BackupPayload {

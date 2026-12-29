@@ -12,9 +12,11 @@ import {
 } from "lucide-react";
 import type { BackupPayload, ProgramCycle, Unit, WorkoutSession } from "@/lib/types";
 import { TECHNIQUE_META } from "@/lib/types";
+import { isValidBackup } from "@/lib/db";
 import {
   calcSessionSetStats,
   calcSessionVolume,
+  convertWeightText,
   formatDateFull,
   formatDuration,
 } from "@/lib/utils";
@@ -50,7 +52,13 @@ export function HistoryView({
   }, [sessions, cycleFilter]);
 
   const handleExport = async () => {
-    const data = await onExportBackup();
+    let data: BackupPayload;
+    try {
+      data = await onExportBackup();
+    } catch {
+      setBackupStatus("Export failed — could not read local storage.");
+      return;
+    }
     const blob = new Blob([JSON.stringify(data, null, 2)], {
       type: "application/json",
     });
@@ -59,7 +67,7 @@ export function HistoryView({
     a.href = url;
     a.download = `art-workout-backup-${new Date().toISOString().slice(0, 10)}.json`;
     a.click();
-    URL.revokeObjectURL(url);
+    setTimeout(() => URL.revokeObjectURL(url), 10_000);
     setBackupStatus("Backup exported cleanly.");
   };
 
@@ -68,9 +76,14 @@ export function HistoryView({
     if (!file) return;
     try {
       const text = await file.text();
-      const parsed = JSON.parse(text) as BackupPayload;
-      if (!Array.isArray(parsed.programs) || !Array.isArray(parsed.sessions)) {
-        throw new Error("Invalid backup file format.");
+      const parsed: unknown = JSON.parse(text);
+      if (!isValidBackup(parsed)) throw new Error("Invalid backup file format.");
+      if (
+        !window.confirm(
+          `Replace everything on this device with this backup (${parsed.sessions.length} workout logs)?`
+        )
+      ) {
+        return;
       }
       await onImportBackup(parsed);
       setBackupStatus("Backup restored to IndexedDB.");
@@ -159,7 +172,7 @@ export function HistoryView({
           {filtered.map((s) => {
             const expanded = expandedId === s.id;
             const stats = calcSessionSetStats(s);
-            const vol = Math.round(calcSessionVolume(s));
+            const vol = Math.round(calcSessionVolume(s, unit));
             const cycle = cycles.find((c) => c.id === s.cycleId);
             return (
               <article
@@ -237,7 +250,7 @@ export function HistoryView({
                                 className="rounded-lg border border-[#222d2a] bg-[#131918] px-2 py-1 font-mono text-[11px] text-[#cbd6d2]"
                               >
                                 <strong className="text-[#4ad29d]">{st.label}:</strong>{" "}
-                                {st.weight || "0"} {unit} × {st.reps || "0"}
+                                {convertWeightText(st.weight, s.unit ?? unit, unit) || "0"} {unit} × {st.reps || "0"}
                                 {st.rir ? ` @${st.rir}` : ""}
                               </span>
                             ))}

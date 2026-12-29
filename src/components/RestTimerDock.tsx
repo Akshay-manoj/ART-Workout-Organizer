@@ -31,7 +31,7 @@ export function RestTimerDock({
   const progress = total > 0 ? Math.min(100, Math.max(0, ((total - remaining) / total) * 100)) : 0;
 
   return (
-    <div className="fixed inset-x-0 bottom-3 z-40 mx-auto max-w-lg px-3">
+    <div className="fixed inset-x-0 bottom-[calc(env(safe-area-inset-bottom)+0.75rem)] z-40 mx-auto max-w-lg px-3">
       <div
         className={`overflow-hidden rounded-2xl border shadow-2xl backdrop-blur-md ${
           isRestPause

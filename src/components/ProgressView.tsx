@@ -5,6 +5,7 @@ import { Activity, Award, Flame, TrendingUp } from "lucide-react";
 import type { ProgramCycle, Unit, WeekNumber, WorkoutSession } from "@/lib/types";
 import {
   calcSessionVolume,
+  convertWeightText,
   estimateE1RM,
   formatDateShort,
   parseNum,
@@ -61,8 +62,8 @@ export function ProgressView({
       : exerciseNames[0] ?? "";
 
   const totalVolume = useMemo(
-    () => completed.reduce((sum, s) => sum + calcSessionVolume(s), 0),
-    [completed]
+    () => completed.reduce((sum, s) => sum + calcSessionVolume(s, unit), 0),
+    [completed, unit]
   );
 
   const completedCyclesCount = useMemo(
@@ -75,14 +76,14 @@ export function ProgressView({
     const map: Record<WeekNumber, number> = { 1: 0, 2: 0, 3: 0, 4: 0 };
     for (const s of completed) {
       if (s.cycleId === activeCycle.id) {
-        map[s.week] += calcSessionVolume(s);
+        map[s.week] += calcSessionVolume(s, unit);
       }
     }
     return ([1, 2, 3, 4] as WeekNumber[]).map((week) => ({
       week,
       volume: Math.round(map[week]),
     }));
-  }, [completed, activeCycle.id]);
+  }, [completed, activeCycle.id, unit]);
 
   const maxWeeklyVol = Math.max(1, ...weeklyVolumes.map((w) => w.volume));
 
@@ -99,7 +100,7 @@ export function ProgressView({
       let bestE1rm = 0;
       let volume = 0;
       for (const st of done) {
-        const w = parseNum(st.weight);
+        const w = parseNum(convertWeightText(st.weight, s.unit ?? unit, unit));
         const r = parseNum(st.reps);
         if (w > topWeight) topWeight = w;
         const est = estimateE1RM(w, r);
@@ -116,7 +117,7 @@ export function ProgressView({
       });
     }
     return pts;
-  }, [activeExercise, completed]);
+  }, [activeExercise, completed, unit]);
 
   const bestPr = useMemo(() => {
     if (series.length === 0) return null;

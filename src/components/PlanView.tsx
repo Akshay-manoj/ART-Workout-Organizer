@@ -69,7 +69,7 @@ export function PlanView({
 
   const activeProgram =
     programs.find((p) => p.id === activeCycle.programId) ?? programs[0];
-  const progress = getCycleProgress(activeCycle, sessions);
+  const progress = getCycleProgress(activeCycle, activeProgram, sessions);
 
   // Total completed weeks across the 20-week plan
   const completedBlocksCount = Math.min(4, Math.max(0, activeBlockNumber - 1));
@@ -83,7 +83,7 @@ export function PlanView({
     if (!progress.canSwitchProgram) {
       const remainingWeeks = 4 - progress.completedWeeks.length;
       setLockedMessage(
-        `Block ${activeBlockNumber} (Weeks ${(activeBlockNumber - 1) * 4 + 1}–${activeBlockNumber * 4}) is locked for 4 weeks. Complete ${remainingWeeks} more week${remainingWeeks === 1 ? "" : "s"} (or reach day 28) to unlock switching to Block ${nextBlockNumber}.`
+        `Block ${activeBlockNumber} (Weeks ${(activeBlockNumber - 1) * 4 + 1}–${activeBlockNumber * 4}) is locked for 4 weeks. Finish every training day in ${remainingWeeks} more week${remainingWeeks === 1 ? "" : "s"} (or reach day 28) to unlock switching to Block ${nextBlockNumber}.`
       );
       return;
     }
@@ -196,7 +196,10 @@ export function PlanView({
                     </select>
                   ) : (
                     <span className="shrink-0 rounded-lg border border-[#23322d] bg-[#141c1a] px-2 py-1 text-[10px] font-semibold text-[#cbe0d7]">
-                      {slotProgram?.name}
+                      {/* Past blocks show what was actually run, even if since deleted */}
+                      {(isPast
+                        ? cycles.find((c) => getCycleBlockNumber(c) === slot.blockNumber)?.programName
+                        : activeProgram?.name) ?? slotProgram?.name}
                     </span>
                   )}
                 </div>

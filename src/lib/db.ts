@@ -5,6 +5,7 @@ import type {
   WorkoutProgram,
   WorkoutSession,
 } from "./types";
+import { TECHNIQUE_META } from "./types";
 import {
   createDefaultPlanSlots,
   createInitialCycle,
@@ -14,6 +15,8 @@ import {
 const DB_NAME = "art-workout-organiser-db";
 const DB_VERSION = 1;
 const LS_FALLBACK_KEY = "art-workout-organiser-fallback-v1";
+/** Bump when adding a one-off migration to migrateState(). */
+const MIGRATION_VERSION = 1;
 
 const STORES = {
   programs: "programs",
@@ -124,7 +127,6 @@ function openDB(): Promise<IDBDatabase> {
     return Promise.reject(new Error("Using localStorage fallback."));
   }
   if (typeof window === "undefined" || typeof window.indexedDB === "undefined") {
-    useFallbackStorage = true;
     return Promise.reject(new Error("IndexedDB unavailable."));
   }
   if (dbPromise) return dbPromise;
@@ -136,14 +138,13 @@ function openDB(): Promise<IDBDatabase> {
       settled = true;
       clearTimeout(timer);
       dbPromise = null;
-      useFallbackStorage = true;
       reject(err instanceof Error ? err : new Error("Failed to open IndexedDB."));
     };
 
     // Never hang indefinitely if browser blocks or delays IndexedDB open
     const timer = setTimeout(() => {
       fail(new Error("IndexedDB open timed out."));
-    }, 2000);
+    }, 5000);
 
     try {
       const request = window.indexedDB.open(DB_NAME, DB_VERSION);
@@ -179,7 +180,16 @@ function openDB(): Promise<IDBDatabase> {
         }
         settled = true;
         clearTimeout(timer);
-        resolve(request.result);
+        const db = request.result;
+        // Mobile browsers may drop the connection in the background; reopen on next use
+        db.onclose = () => {
+          dbPromise = null;
+        };
+        db.onversionchange = () => {
+          db.close();
+          dbPromise = null;
+        };
+        resolve(db);
       };
 
       request.onerror = () => fail(request.error);
@@ -190,6 +200,18 @@ function openDB(): Promise<IDBDatabase> {
   });
 
   return dbPromise;
+}
+
+/** Run an operation, reopening once if the cached connection was closed under us. */
+async function withDB<T>(op: (db: IDBDatabase) => Promise<T>): Promise<T> {
+  const db = await openDB();
+  try {
+    return await op(db);
+  } catch (err) {
+    if (!(err instanceof DOMException) || err.name !== "InvalidStateError") throw err;
+    dbPromise = null;
+    return op(await openDB());
+  }
 }
 
 function getAll<T>(db: IDBDatabase, storeName: StoreName): Promise<T[]> {
@@ -281,6 +303,8 @@ function migrateSplitPrograms(
       return true;
     })
     .map((p) => {
+      // Never replace a program the user has edited
+      if (p.updatedAt !== p.createdAt) return p;
       const serialized = JSON.stringify(p.days);
       if (
         p.id === "prog_pplul_4wk" &&
@@ -334,7 +358,9 @@ function migrateSplitPrograms(
     planSlots.some((s) => s.programId === "prog_arnold_4wk")
   ) {
     planSlots = planSlots.map((slot) =>
-      slot.programId === "prog_arnold_4wk" ? defaultSlots[1] : slot
+      slot.programId === "prog_arnold_4wk"
+        ? { ...slot, programId: defaultSlots[1].programId }
+        : slot
     );
     changed = true;
   }
@@ -378,6 +404,7 @@ function normalizeState(raw: HydratedState): HydratedState {
       Array.isArray(raw.settings?.planSlots) && raw.settings.planSlots.length === 5
         ? raw.settings.planSlots
         : createDefaultPlanSlots(),
+    migrationVersion: raw.settings?.migrationVersion,
   };
 
   return {
@@ -388,103 +415,166 @@ function normalizeState(raw: HydratedState): HydratedState {
   };
 }
 
+/** A draft older versions auto-saved just because a day was viewed. */
+function isUntouchedDraft(s: WorkoutSession): boolean {
+  return (
+    s.status === "in_progress" &&
+    s.updatedAt === s.startedAt &&
+    !s.notes &&
+    !s.exercises.some((ex) => ex.sets.some((st) => st.completed))
+  );
+}
+
+/** Apply pending one-off migrations, then normalize. Pure: callers persist the result. */
+function migrateState(raw: HydratedState): {
+  state: HydratedState;
+  programsChanged: boolean;
+  sessionsChanged: boolean;
+} {
+  let { programs, sessions, settings } = raw;
+  let programsChanged = false;
+  let sessionsChanged = false;
+
+  // Gated so later edits to and deletions of built-in programs are respected
+  if ((settings.migrationVersion ?? 0) < MIGRATION_VERSION) {
+    const migrated = migrateSplitPrograms(programs, settings);
+    programs = migrated.programs;
+    programsChanged = migrated.changed;
+    settings = { ...migrated.settings, migrationVersion: MIGRATION_VERSION };
+
+    const kept = sessions.filter((s) => !isUntouchedDraft(s));
+    sessionsChanged = kept.length !== sessions.length;
+    sessions = kept;
+  }
+
+  if (sessions.some((s) => !s.unit)) {
+    const unit = settings.unit ?? "kg";
+    sessions = sessions.map((s) => (s.unit ? s : { ...s, unit }));
+    sessionsChanged = true;
+  }
+
+  return {
+    state: normalizeState({ ...raw, programs, sessions, settings }),
+    programsChanged,
+    sessionsChanged,
+  };
+}
+
+/** Replace the full contents of the given stores in one all-or-nothing transaction. */
+function replaceStores(
+  db: IDBDatabase,
+  data: Partial<Record<StoreName, { id: string }[]>>
+): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const names = Object.keys(data) as StoreName[];
+    const tx = db.transaction(names, "readwrite");
+    tx.oncomplete = () => resolve();
+    tx.onabort = () => reject(tx.error ?? new Error("Transaction aborted."));
+    try {
+      for (const name of names) {
+        const store = tx.objectStore(name);
+        store.clear();
+        for (const item of data[name] ?? []) store.put(item);
+      }
+    } catch (err) {
+      tx.abort();
+      reject(err);
+    }
+  });
+}
+
+/** Data written to localStorage during a launch where IndexedDB could not be opened. */
+function readStrandedFallback(): HydratedState | null {
+  try {
+    const raw = window.localStorage.getItem(LS_FALLBACK_KEY);
+    const parsed = raw ? (JSON.parse(raw) as HydratedState) : null;
+    return parsed &&
+      Array.isArray(parsed.programs) &&
+      Array.isArray(parsed.cycles) &&
+      Array.isArray(parsed.sessions)
+      ? parsed
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+function mergeById<T extends { id: string }>(
+  base: T[],
+  extra: T[],
+  shouldTake: (candidate: T, current: T | undefined) => boolean
+): T[] {
+  const merged = new Map(base.map((item) => [item.id, item]));
+  for (const item of extra) {
+    if (shouldTake(item, merged.get(item.id))) merged.set(item.id, item);
+  }
+  return [...merged.values()];
+}
+
 export async function loadAndSeedDatabase(): Promise<HydratedState> {
   if (initPromise) return initPromise;
 
   initPromise = (async () => {
     try {
-      const db = await openDB();
-      let programs = await getAll<WorkoutProgram>(db, STORES.programs);
-      let cycles = await getAll<ProgramCycle>(db, STORES.cycles);
-      let sessions = await getAll<WorkoutSession>(db, STORES.sessions);
-      const existingSettings = await getOne<AppSettings>(
-        db,
-        STORES.settings,
-        "settings"
-      );
+      return await withDB(async (db) => {
+        let programs = await getAll<WorkoutProgram>(db, STORES.programs);
+        let cycles = await getAll<ProgramCycle>(db, STORES.cycles);
+        let sessions = await getAll<WorkoutSession>(db, STORES.sessions);
+        let settings = await getOne<AppSettings>(db, STORES.settings, "settings");
+        const isFirstRun = programs.length === 0 || cycles.length === 0 || !settings;
 
-      if (programs.length === 0) {
-        programs = createSeedPrograms();
-        for (const p of programs) {
-          await putOne(db, STORES.programs, p);
+        const stranded = readStrandedFallback();
+        if (stranded) {
+          const seedIds = new Set(createSeedPrograms().map((p) => p.id));
+          const hadPrograms = programs.length > 0;
+          const strandedUnit = stranded.settings?.unit ?? "kg";
+          programs = mergeById(programs, stranded.programs, (p, cur) => {
+            if (cur) return p.updatedAt !== p.createdAt && p.updatedAt > cur.updatedAt;
+            return !hadPrograms || !seedIds.has(p.id) || p.updatedAt !== p.createdAt;
+          });
+          cycles = mergeById(cycles, stranded.cycles, (_, cur) => !cur);
+          sessions = mergeById(
+            sessions,
+            stranded.sessions.map((s) => ({ ...s, unit: s.unit ?? strandedUnit })),
+            (s, cur) => !cur || s.updatedAt > cur.updatedAt
+          );
+          settings ??= stranded.settings;
         }
-      }
 
-      if (cycles.length === 0) {
-        const initialCycle = createInitialCycle(programs[0]);
-        cycles = [initialCycle];
-        await putOne(db, STORES.cycles, initialCycle);
-      }
+        if (programs.length === 0) programs = createSeedPrograms();
+        if (cycles.length === 0) cycles = [createInitialCycle(programs[0])];
 
-      const seedSettings: AppSettings = existingSettings ?? {
-        id: "settings",
-        unit: "kg",
-        activeCycleId: cycles[0].id,
-        selectedWeek: 1,
-        selectedDayId: programs[0].days[0]?.id ?? "",
-        soundEnabled: true,
-        autoRestTimer: true,
-      };
+        const { state, programsChanged, sessionsChanged } = migrateState({
+          programs,
+          cycles,
+          sessions,
+          settings: settings ?? {
+            ...buildDefaultState().settings,
+            activeCycleId: cycles[0].id,
+          },
+        });
 
-      const migrated = migrateSplitPrograms(programs, seedSettings);
-      if (migrated.changed) {
-        programs = migrated.programs;
-        await deleteOne(db, STORES.programs, "prog_arnold_4wk").catch(() => undefined);
-        for (const p of programs) {
-          await putOne(db, STORES.programs, p);
+        if (isFirstRun || stranded || programsChanged || sessionsChanged) {
+          await replaceStores(db, {
+            programs: state.programs,
+            cycles: state.cycles,
+            sessions: state.sessions,
+            settings: [state.settings],
+          });
+        } else if (JSON.stringify(settings) !== JSON.stringify(state.settings)) {
+          await putOne(db, STORES.settings, state.settings);
         }
-        // Drop empty unstarted draft sessions for migrated days so the fresh program shows immediately
-        const staleDrafts = sessions.filter(
-          (s) =>
-            s.status === "in_progress" &&
-            !s.exercises.some((ex) => ex.sets.some((st) => st.completed))
-        );
-        for (const draft of staleDrafts) {
-          await deleteOne(db, STORES.sessions, draft.id);
-        }
-        const staleIds = new Set(staleDrafts.map((s) => s.id));
-        sessions = sessions.filter((s) => !staleIds.has(s.id));
-      }
+        if (stranded) window.localStorage.removeItem(LS_FALLBACK_KEY);
 
-      const normalized = normalizeState({
-        programs,
-        cycles,
-        sessions,
-        settings: migrated.settings,
+        return state;
       });
-
-      if (
-        migrated.changed ||
-        !existingSettings ||
-        existingSettings.activeCycleId !== normalized.settings.activeCycleId ||
-        existingSettings.selectedDayId !== normalized.settings.selectedDayId
-      ) {
-        await putOne(db, STORES.settings, normalized.settings);
-      }
-
-      return normalized;
     } catch {
-      // Seamless fallback to localStorage/in-memory so app never hangs on loading
+      // Fall back to localStorage/in-memory so the app never hangs on loading.
+      // Only decided here: switching stores mid-session would split the user's data.
       useFallbackStorage = true;
-      const fb = readFallback();
-      const migrated = migrateSplitPrograms(fb.programs, fb.settings);
-      const nextSessions = migrated.changed
-        ? fb.sessions.filter(
-            (s) =>
-              !(
-                s.status === "in_progress" &&
-                !s.exercises.some((ex) => ex.sets.some((st) => st.completed))
-              )
-          )
-        : fb.sessions;
-      const next = normalizeState({
-        ...fb,
-        programs: migrated.programs,
-        sessions: nextSessions,
-        settings: migrated.settings,
-      });
-      if (migrated.changed) writeFallback(next);
-      return next;
+      const { state } = migrateState(readFallback());
+      writeFallback(state);
+      return state;
     } finally {
       // Allow future explicit reloads (e.g., after import/reset) to re-read DB
       initPromise = null;
@@ -494,25 +584,21 @@ export async function loadAndSeedDatabase(): Promise<HydratedState> {
   return initPromise;
 }
 
+function upsert<T extends { id: string }>(items: T[], item: T): T[] {
+  return items.some((i) => i.id === item.id)
+    ? items.map((i) => (i.id === item.id ? item : i))
+    : [...items, item];
+}
+
+// Writes reject on failure so the UI can tell the user their data was not saved.
+
 export async function saveProgram(program: WorkoutProgram): Promise<void> {
   if (useFallbackStorage) {
     const state = readFallback();
-    const exists = state.programs.some((p) => p.id === program.id);
-    writeFallback({
-      ...state,
-      programs: exists
-        ? state.programs.map((p) => (p.id === program.id ? program : p))
-        : [...state.programs, program],
-    });
+    writeFallback({ ...state, programs: upsert(state.programs, program) });
     return;
   }
-  try {
-    const db = await openDB();
-    await putOne(db, STORES.programs, program);
-  } catch {
-    useFallbackStorage = true;
-    await saveProgram(program);
-  }
+  await withDB((db) => putOne(db, STORES.programs, program));
 }
 
 export async function removeProgram(programId: string): Promise<void> {
@@ -524,55 +610,25 @@ export async function removeProgram(programId: string): Promise<void> {
     });
     return;
   }
-  try {
-    const db = await openDB();
-    await deleteOne(db, STORES.programs, programId);
-  } catch {
-    useFallbackStorage = true;
-    await removeProgram(programId);
-  }
+  await withDB((db) => deleteOne(db, STORES.programs, programId));
 }
 
 export async function saveCycle(cycle: ProgramCycle): Promise<void> {
   if (useFallbackStorage) {
     const state = readFallback();
-    const exists = state.cycles.some((c) => c.id === cycle.id);
-    writeFallback({
-      ...state,
-      cycles: exists
-        ? state.cycles.map((c) => (c.id === cycle.id ? cycle : c))
-        : [...state.cycles, cycle],
-    });
+    writeFallback({ ...state, cycles: upsert(state.cycles, cycle) });
     return;
   }
-  try {
-    const db = await openDB();
-    await putOne(db, STORES.cycles, cycle);
-  } catch {
-    useFallbackStorage = true;
-    await saveCycle(cycle);
-  }
+  await withDB((db) => putOne(db, STORES.cycles, cycle));
 }
 
 export async function saveSession(session: WorkoutSession): Promise<void> {
   if (useFallbackStorage) {
     const state = readFallback();
-    const exists = state.sessions.some((s) => s.id === session.id);
-    writeFallback({
-      ...state,
-      sessions: exists
-        ? state.sessions.map((s) => (s.id === session.id ? session : s))
-        : [session, ...state.sessions],
-    });
+    writeFallback({ ...state, sessions: upsert(state.sessions, session) });
     return;
   }
-  try {
-    const db = await openDB();
-    await putOne(db, STORES.sessions, session);
-  } catch {
-    useFallbackStorage = true;
-    await saveSession(session);
-  }
+  await withDB((db) => putOne(db, STORES.sessions, session));
 }
 
 export async function removeSession(sessionId: string): Promise<void> {
@@ -584,101 +640,106 @@ export async function removeSession(sessionId: string): Promise<void> {
     });
     return;
   }
-  try {
-    const db = await openDB();
-    await deleteOne(db, STORES.sessions, sessionId);
-  } catch {
-    useFallbackStorage = true;
-    await removeSession(sessionId);
-  }
+  await withDB((db) => deleteOne(db, STORES.sessions, sessionId));
 }
 
 export async function saveSettings(settings: AppSettings): Promise<void> {
   if (useFallbackStorage) {
-    const state = readFallback();
-    writeFallback({ ...state, settings });
+    writeFallback({ ...readFallback(), settings });
     return;
   }
-  try {
-    const db = await openDB();
-    await putOne(db, STORES.settings, settings);
-  } catch {
-    useFallbackStorage = true;
-    await saveSettings(settings);
-  }
+  await withDB((db) => putOne(db, STORES.settings, settings));
 }
 
 export async function exportDatabase(): Promise<BackupPayload> {
+  const base = { version: 1 as const, exportedAt: new Date().toISOString() };
   if (useFallbackStorage) {
-    const state = readFallback();
-    return {
-      version: 1,
-      exportedAt: new Date().toISOString(),
-      programs: state.programs,
-      cycles: state.cycles,
-      sessions: state.sessions,
-      settings: state.settings,
-    };
+    const { programs, cycles, sessions, settings } = readFallback();
+    return { ...base, programs, cycles, sessions, settings };
   }
-  try {
-    const db = await openDB();
+  return withDB(async (db) => {
     const [programs, cycles, sessions, settings] = await Promise.all([
       getAll<WorkoutProgram>(db, STORES.programs),
       getAll<ProgramCycle>(db, STORES.cycles),
       getAll<WorkoutSession>(db, STORES.sessions),
       getOne<AppSettings>(db, STORES.settings, "settings"),
     ]);
-    return {
-      version: 1,
-      exportedAt: new Date().toISOString(),
-      programs,
-      cycles,
-      sessions,
-      settings: settings ?? null,
-    };
-  } catch {
-    useFallbackStorage = true;
-    return exportDatabase();
-  }
+    return { ...base, programs, cycles, sessions, settings: settings ?? null };
+  });
+}
+
+/** Reject anything the UI could not render, before existing data is touched. */
+export function isValidBackup(value: unknown): value is BackupPayload {
+  type Rec = Record<string, unknown>;
+  const isRec = (v: unknown): v is Rec => typeof v === "object" && v !== null;
+  const listOf = (v: unknown, check: (item: Rec) => boolean) =>
+    Array.isArray(v) && v.every((item) => isRec(item) && check(item));
+  const strings = (item: Rec, ...keys: string[]) =>
+    keys.every((k) => typeof item[k] === "string");
+  const isTechnique = (v: unknown) => typeof v === "string" && Object.hasOwn(TECHNIQUE_META, v);
+
+  if (!isRec(value)) return false;
+  return (
+    listOf(
+      value.programs,
+      (p) =>
+        strings(p, "id", "name", "createdAt", "updatedAt") &&
+        listOf(p.weekPhases, (w) => typeof w.week === "number") &&
+        (p.weekPhases as unknown[]).length > 0 &&
+        listOf(
+          p.days,
+          (d) =>
+            strings(d, "id", "name") &&
+            listOf(
+              d.groups,
+              (g) =>
+                strings(g, "id") &&
+                isTechnique(g.technique) &&
+                listOf(g.exercises, (e) => strings(e, "id", "name"))
+            )
+        ) &&
+        (p.days as unknown[]).length > 0
+    ) &&
+    (value.programs as unknown[]).length > 0 &&
+    listOf(value.cycles, (c) => strings(c, "id", "programId", "startDate")) &&
+    listOf(
+      value.sessions,
+      (s) =>
+        strings(s, "id", "cycleId", "dayId", "startedAt") &&
+        listOf(
+          s.exercises,
+          (e) =>
+            strings(e, "exerciseId", "name") &&
+            isTechnique(e.technique) &&
+            listOf(e.sets, (st) => strings(st, "id", "weight", "reps"))
+        )
+    ) &&
+    (value.settings == null || isRec(value.settings))
+  );
 }
 
 export async function importDatabase(payload: BackupPayload): Promise<HydratedState> {
-  initPromise = null;
-  if (useFallbackStorage) {
-    const next = normalizeState({
-      programs: payload.programs,
-      cycles: payload.cycles,
-      sessions: payload.sessions,
-      settings: payload.settings ?? buildDefaultState().settings,
-    });
-    writeFallback(next);
-    return next;
-  }
-  try {
-    const db = await openDB();
-    const clearAndPut = async <T,>(storeName: StoreName, items: T[]) => {
-      await new Promise<void>((resolve, reject) => {
-        const tx = db.transaction(storeName, "readwrite");
-        const store = tx.objectStore(storeName);
-        store.clear();
-        for (const item of items) {
-          store.put(item);
-        }
-        tx.oncomplete = () => resolve();
-        tx.onabort = () => reject(tx.error ?? new Error("Import aborted."));
-        tx.onerror = () => reject(tx.error);
-      });
-    };
+  if (!isValidBackup(payload)) throw new Error("Invalid backup file format.");
 
-    await clearAndPut(STORES.programs, payload.programs);
-    await clearAndPut(STORES.cycles, payload.cycles);
-    await clearAndPut(STORES.sessions, payload.sessions);
-    if (payload.settings) {
-      await putOne(db, STORES.settings, payload.settings);
-    }
-    return loadAndSeedDatabase();
-  } catch {
-    useFallbackStorage = true;
-    return importDatabase(payload);
+  // Migrate up front so old backups are upgraded and the write is a single transaction
+  const { state } = migrateState({
+    programs: payload.programs,
+    cycles: payload.cycles,
+    sessions: payload.sessions,
+    settings: payload.settings ?? buildDefaultState().settings,
+  });
+
+  if (useFallbackStorage) {
+    writeFallback(state);
+  } else {
+    await withDB((db) =>
+      replaceStores(db, {
+        programs: state.programs,
+        cycles: state.cycles,
+        sessions: state.sessions,
+        settings: [state.settings],
+      })
+    );
   }
+  return state;
 }

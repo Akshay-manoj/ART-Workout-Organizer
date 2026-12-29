@@ -74,12 +74,52 @@ function createEmptyGroup(technique: TechniqueType = "normal"): WorkoutGroup {
   };
 }
 
+/** Number field that lets you type freely and clamps to range when you leave it. */
+function NumberField({
+  value,
+  min,
+  max,
+  onCommit,
+  label,
+  className,
+}: {
+  value: number;
+  min: number;
+  max: number;
+  onCommit: (value: number) => void;
+  label: string;
+  className: string;
+}) {
+  const [draft, setDraft] = useState<string | null>(null);
+  return (
+    <input
+      type="number"
+      inputMode="numeric"
+      min={min}
+      max={max}
+      aria-label={label}
+      value={draft ?? value}
+      onChange={(e) => {
+        setDraft(e.target.value);
+        const n = Math.round(Number(e.target.value));
+        if (e.target.value !== "" && n >= min && n <= max) onCommit(n);
+      }}
+      onBlur={() => {
+        if (draft !== null && draft !== "") {
+          onCommit(Math.min(max, Math.max(min, Math.round(Number(draft)))));
+        }
+        setDraft(null);
+      }}
+      className={className}
+    />
+  );
+}
+
 export function ProgramEditorModal({
   initialProgram,
   onSave,
   onClose,
 }: ProgramEditorModalProps) {
-  const now = new Date().toISOString();
   const [name, setName] = useState(initialProgram?.name ?? "");
   const [description, setDescription] = useState(initialProgram?.description ?? "");
   const [weekPhases, setWeekPhases] = useState(
@@ -187,6 +227,7 @@ export function ProgramEditorModal({
       return;
     }
 
+    const now = new Date().toISOString();
     onSave({
       id: initialProgram?.id ?? uid("prog"),
       name: name.trim(),
@@ -408,19 +449,19 @@ export function ProgramEditorModal({
                           </select>
                           <div className="flex items-center gap-1 rounded-lg border border-[#25312e] bg-[#161e1c] px-2 py-1 text-[11px] text-[#9eb0aa]">
                             <span>Rest</span>
-                            <input
-                              type="number"
+                            <NumberField
+                              label="Rest seconds"
                               min={0}
                               max={600}
                               value={grp.restSeconds}
-                              onChange={(e) =>
+                              onCommit={(value) =>
                                 updateDay(activeDayIdx, (d) => ({
                                   ...d,
                                   groups: d.groups.map((item) =>
                                     item.id === grp.id
                                       ? {
                                           ...item,
-                                          restSeconds: Math.max(0, Number(e.target.value) || 0),
+                                          restSeconds: value,
                                         }
                                       : item
                                   ),
@@ -435,6 +476,7 @@ export function ProgramEditorModal({
                         <div className="flex items-center gap-1">
                           <button
                             type="button"
+                            aria-label="Move group up"
                             onClick={() => moveGroup(gIdx, -1)}
                             disabled={gIdx === 0}
                             className="rounded p-1 text-[#7c8c86] hover:text-white disabled:opacity-30"
@@ -443,6 +485,7 @@ export function ProgramEditorModal({
                           </button>
                           <button
                             type="button"
+                            aria-label="Move group down"
                             onClick={() => moveGroup(gIdx, 1)}
                             disabled={gIdx === currentDay.groups.length - 1}
                             className="rounded p-1 text-[#7c8c86] hover:text-white disabled:opacity-30"
@@ -451,6 +494,7 @@ export function ProgramEditorModal({
                           </button>
                           <button
                             type="button"
+                            aria-label="Delete group"
                             onClick={() =>
                               updateDay(activeDayIdx, (d) => ({
                                 ...d,
@@ -486,19 +530,19 @@ export function ProgramEditorModal({
                       {grp.technique === "rest-pause" && (
                         <div className="mt-2 flex items-center gap-2 text-[11px] text-[#f0838d]">
                           <span>Short rest-pause interval:</span>
-                          <input
-                            type="number"
+                          <NumberField
+                            label="Rest-pause seconds"
                             min={5}
                             max={60}
                             value={grp.restPauseSeconds ?? 15}
-                            onChange={(e) =>
+                            onCommit={(value) =>
                               updateDay(activeDayIdx, (d) => ({
                                 ...d,
                                 groups: d.groups.map((item) =>
                                   item.id === grp.id
                                     ? {
                                         ...item,
-                                        restPauseSeconds: Math.max(5, Number(e.target.value) || 15),
+                                        restPauseSeconds: value,
                                       }
                                     : item
                                 ),
@@ -542,6 +586,7 @@ export function ProgramEditorModal({
                               {grp.technique === "giant" && grp.exercises.length > 3 && (
                                 <button
                                   type="button"
+                                  aria-label="Remove exercise"
                                   onClick={() =>
                                     updateDay(activeDayIdx, (d) => ({
                                       ...d,
@@ -593,12 +638,12 @@ export function ProgramEditorModal({
 
                               <div className="flex items-center gap-1 rounded-lg border border-[#26322f] bg-[#141a19] px-2 py-1 text-[11px]">
                                 <span className="text-[#6f7e78]">Sets</span>
-                                <input
-                                  type="number"
+                                <NumberField
+                                  label="Number of sets"
                                   min={1}
                                   max={12}
                                   value={ex.sets}
-                                  onChange={(e) =>
+                                  onCommit={(value) =>
                                     updateDay(activeDayIdx, (d) => ({
                                       ...d,
                                       groups: d.groups.map((item) =>
@@ -609,7 +654,7 @@ export function ProgramEditorModal({
                                                 x.id === ex.id
                                                   ? {
                                                       ...x,
-                                                      sets: Math.max(1, Number(e.target.value) || 1),
+                                                      sets: value,
                                                     }
                                                   : x
                                               ),

@@ -31,11 +31,13 @@ import {
   saveSettings,
 } from "@/lib/db";
 import {
+  convertSessionUnit,
   createSessionFromDay,
   getCycleBlockNumber,
   getCycleProgress,
   getGlobalWeek,
   playTimerChime,
+  primeTimerAudio,
   triggerHaptic,
   uid,
 } from "@/lib/utils";
@@ -48,6 +50,8 @@ import { ProgramEditorModal } from "./ProgramEditorModal";
 import { RestTimerDock } from "./RestTimerDock";
 
 interface TimerState {
+  /** Wall-clock finish time, so the countdown survives a locked or backgrounded phone. */
+  endsAt: number;
   remaining: number;
   total: number;
   label: string;
@@ -87,6 +91,7 @@ export function AppShell() {
   const [timer, setTimer] = useState<TimerState | null>(null);
 
   const saveDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingSavesRef = useRef(new Map<string, WorkoutSession>());
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const showToast = useCallback((msg: string) => {
@@ -94,6 +99,48 @@ export function AppShell() {
     if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
     toastTimerRef.current = setTimeout(() => setToast(null), 2400);
   }, []);
+
+  const reportSaveFailure = useCallback(() => {
+    showToast("Could not save — check device storage.");
+  }, [showToast]);
+
+  const flushPendingSaves = useCallback(async () => {
+    if (saveDebounceRef.current) clearTimeout(saveDebounceRef.current);
+    saveDebounceRef.current = null;
+    const pending = [...pendingSavesRef.current.values()];
+    pendingSavesRef.current.clear();
+    try {
+      await Promise.all(pending.map((s) => saveSession(s)));
+    } catch {
+      // Keep unsaved edits queued (unless newer ones arrived) for the next flush
+      for (const s of pending) {
+        if (!pendingSavesRef.current.has(s.id)) pendingSavesRef.current.set(s.id, s);
+      }
+      reportSaveFailure();
+    }
+  }, [reportSaveFailure]);
+
+  const queueSessionSave = useCallback(
+    (session: WorkoutSession) => {
+      pendingSavesRef.current.set(session.id, session);
+      if (saveDebounceRef.current) clearTimeout(saveDebounceRef.current);
+      saveDebounceRef.current = setTimeout(flushPendingSaves, 180);
+    },
+    [flushPendingSaves]
+  );
+
+  // Don't lose the last keystrokes when the app is closed or backgrounded
+  useEffect(() => {
+    const onHidden = () => {
+      if (document.visibilityState === "hidden") void flushPendingSaves();
+    };
+    document.addEventListener("visibilitychange", onHidden);
+    window.addEventListener("pagehide", flushPendingSaves);
+    return () => {
+      document.removeEventListener("visibilitychange", onHidden);
+      window.removeEventListener("pagehide", flushPendingSaves);
+    };
+  }, [flushPendingSaves]);
 
   // Hydrate & seed IndexedDB (with automatic localStorage fallback) once on mount
   useEffect(() => {
@@ -129,23 +176,27 @@ export function AppShell() {
     };
   }, []);
 
-  // Countdown rest timer interval
+  // Countdown rest timer, derived from the wall clock
+  const timerRunning = timer?.running ?? false;
+  const timerEndsAt = timer?.endsAt ?? 0;
+  const timerIsRestPause = timer?.isRestPause ?? false;
   useEffect(() => {
-    if (!timer || !timer.running) return;
-    const id = setInterval(() => {
-      setTimer((prev) => {
-        if (!prev || !prev.running) return prev;
-        if (prev.remaining <= 1) {
-          if (settings.soundEnabled) playTimerChime();
-          triggerHaptic([80, 50, 120]);
-          showToast(prev.isRestPause ? "Rest-pause ready — hit it!" : "Rest complete — next set!");
-          return null;
-        }
-        return { ...prev, remaining: prev.remaining - 1 };
-      });
-    }, 1000);
+    if (!timerRunning) return;
+    const tick = () => {
+      const left = Math.ceil((timerEndsAt - Date.now()) / 1000);
+      if (left > 0) {
+        setTimer((prev) => (prev && prev.remaining !== left ? { ...prev, remaining: left } : prev));
+        return;
+      }
+      clearInterval(id);
+      setTimer(null);
+      if (settings.soundEnabled) playTimerChime();
+      triggerHaptic([80, 50, 120]);
+      showToast(timerIsRestPause ? "Rest-pause ready — hit it!" : "Rest complete — next set!");
+    };
+    const id = setInterval(tick, 250);
     return () => clearInterval(id);
-  }, [timer?.running, settings.soundEnabled, showToast]);
+  }, [timerRunning, timerEndsAt, timerIsRestPause, settings.soundEnabled, showToast]);
 
   const activeCycle = useMemo(() => {
     return (
@@ -169,12 +220,12 @@ export function AppShell() {
   }, [activeProgram, settings.selectedDayId]);
 
   const cycleProgress = useMemo(
-    () => getCycleProgress(activeCycle, sessions),
-    [activeCycle, sessions]
+    () => getCycleProgress(activeCycle, activeProgram, sessions),
+    [activeCycle, activeProgram, sessions]
   );
 
   // Resolve current session for (activeCycle, selectedWeek, selectedDay)
-  const activeSession = useMemo(() => {
+  const loggedSession = useMemo(() => {
     if (activeSessionId) {
       const explicit = sessions.find((s) => s.id === activeSessionId);
       if (explicit) return explicit;
@@ -204,30 +255,37 @@ export function AppShell() {
     return completed ?? null;
   }, [activeSessionId, sessions, activeCycle, selectedDay, settings.selectedWeek]);
 
-  // Automatically create a draft in-progress session when viewing an unlogged day
-  useEffect(() => {
-    if (!ready || activeTab !== "workout" || !activeProgram || !activeCycle || !selectedDay) return;
-    if (activeSession) return;
-
-    const draft = createSessionFromDay(
+  // Unlogged day: show a derived draft. It is only stored once edited, so browsing days
+  // doesn't fill History and program edits show up immediately.
+  const draftSession = useMemo(() => {
+    if (loggedSession || !activeProgram || !activeCycle || !selectedDay) return null;
+    return createSessionFromDay(
       activeProgram,
       activeCycle,
       selectedDay,
       settings.selectedWeek,
-      sessions
+      sessions,
+      settings.unit
     );
-    setSessions((prev) => [draft, ...prev]);
-    setActiveSessionId(draft.id);
-    saveSession(draft).catch(() => undefined);
-  }, [ready, activeTab, activeProgram, activeCycle, selectedDay, settings.selectedWeek, activeSession, sessions]);
+  }, [loggedSession, activeProgram, activeCycle, selectedDay, settings.selectedWeek, settings.unit, sessions]);
+  const activeSession = loggedSession ?? draftSession;
 
   const persistSettings = useCallback((next: AppSettings) => {
     setSettings(next);
-    saveSettings(next).catch(() => undefined);
-  }, []);
+    saveSettings(next).catch(reportSaveFailure);
+  }, [reportSaveFailure]);
 
   const handleToggleUnit = () => {
-    persistSettings({ ...settings, unit: settings.unit === "kg" ? "lb" : "kg" });
+    const unit = settings.unit === "kg" ? "lb" : "kg";
+    // Saved logs keep their original unit and are converted for display; open logs switch over
+    const converted = new Map(
+      sessions
+        .filter((s) => s.status === "in_progress" && s.unit !== unit)
+        .map((s) => [s.id, convertSessionUnit(s, unit)])
+    );
+    setSessions((prev) => prev.map((s) => converted.get(s.id) ?? s));
+    converted.forEach((s) => queueSessionSave(s));
+    persistSettings({ ...settings, unit });
   };
 
   const handleSelectWeek = (week: WeekNumber) => {
@@ -240,14 +298,21 @@ export function AppShell() {
     persistSettings({ ...settings, selectedDayId: dayId });
   };
 
-  const handleUpdateSession = useCallback((next: WorkoutSession) => {
-    setSessions((prev) => prev.map((s) => (s.id === next.id ? next : s)));
-    setActiveSessionId(next.id);
-    if (saveDebounceRef.current) clearTimeout(saveDebounceRef.current);
-    saveDebounceRef.current = setTimeout(() => {
-      saveSession(next).catch(() => undefined);
-    }, 180);
-  }, []);
+  const handleUpdateSession = useCallback(
+    (next: WorkoutSession) => {
+      const isNew = !sessions.some((s) => s.id === next.id);
+      // A draft's clock starts at the first edit, not when the day was opened
+      const session = isNew ? { ...next, startedAt: next.updatedAt } : next;
+      setSessions((prev) =>
+        prev.some((s) => s.id === session.id)
+          ? prev.map((s) => (s.id === session.id ? session : s))
+          : [session, ...prev]
+      );
+      setActiveSessionId(session.id);
+      queueSessionSave(session);
+    },
+    [sessions, queueSessionSave]
+  );
 
   const handleFinishSession = useCallback(() => {
     if (!activeSession) return;
@@ -259,15 +324,19 @@ export function AppShell() {
       updatedAt: now,
     };
     setSessions((prev) => prev.map((s) => (s.id === completedSession.id ? completedSession : s)));
-    if (saveDebounceRef.current) clearTimeout(saveDebounceRef.current);
+    setActiveSessionId(completedSession.id);
+    pendingSavesRef.current.delete(completedSession.id);
     saveSession(completedSession)
       .then(() => {
         triggerHaptic([60, 40, 80]);
         showToast(`${completedSession.dayName} saved to History!`);
         setTimer(null);
       })
-      .catch(() => showToast("Save failed — please retry."));
-  }, [activeSession, showToast]);
+      .catch(() => {
+        queueSessionSave(completedSession);
+        showToast("Save failed — retrying.");
+      });
+  }, [activeSession, queueSessionSave, showToast]);
 
   const handleStartFreshSession = useCallback(() => {
     if (!activeProgram || !activeCycle || !selectedDay) return;
@@ -276,18 +345,21 @@ export function AppShell() {
       activeCycle,
       selectedDay,
       settings.selectedWeek,
-      sessions
+      sessions,
+      settings.unit
     );
+    // Persisted on first edit, like any other draft
     setSessions((prev) => [fresh, ...prev]);
     setActiveSessionId(fresh.id);
-    saveSession(fresh).catch(() => undefined);
     showToast(`Started fresh ${selectedDay.name} log`);
-  }, [activeProgram, activeCycle, selectedDay, settings.selectedWeek, sessions, showToast]);
+  }, [activeProgram, activeCycle, selectedDay, settings.selectedWeek, settings.unit, sessions, showToast]);
 
   const handleTriggerRest = useCallback(
     (seconds: number, label: string, isRestPause: boolean) => {
       if (!settings.autoRestTimer || seconds <= 0) return;
+      primeTimerAudio();
       setTimer({
+        endsAt: Date.now() + seconds * 1000,
         remaining: seconds,
         total: seconds,
         label,
@@ -300,7 +372,12 @@ export function AppShell() {
 
   // Program CRUD
   const handleSaveProgram = async (program: WorkoutProgram) => {
-    await saveProgram(program);
+    try {
+      await saveProgram(program);
+    } catch {
+      reportSaveFailure();
+      return;
+    }
     setPrograms((prev) => {
       const exists = prev.some((p) => p.id === program.id);
       if (exists) return prev.map((p) => (p.id === program.id ? program : p));
@@ -328,15 +405,41 @@ export function AppShell() {
       createdAt: now,
       updatedAt: now,
     };
-    await saveProgram(copy);
+    try {
+      await saveProgram(copy);
+    } catch {
+      reportSaveFailure();
+      return;
+    }
     setPrograms((prev) => [...prev, copy]);
     showToast(`Duplicated "${source.name}"`);
   };
 
   const handleDeleteProgram = async (programId: string) => {
-    if (programId === activeCycle?.programId || programs.length <= 1) return;
-    await removeProgram(programId);
-    setPrograms((prev) => prev.filter((p) => p.id !== programId));
+    const target = programs.find((p) => p.id === programId);
+    if (!target || programId === activeCycle?.programId || programs.length <= 1) return;
+    if (!window.confirm(`Delete "${target.name}"? Logged workouts are kept.`)) return;
+    try {
+      await removeProgram(programId);
+    } catch {
+      reportSaveFailure();
+      return;
+    }
+    const remaining = programs.filter((p) => p.id !== programId);
+    setPrograms(remaining);
+    // Point plan blocks that used it at a program that still exists
+    if (planSlots.some((slot) => slot.programId === programId)) {
+      const defaults = createDefaultPlanSlots();
+      persistSettings({
+        ...settings,
+        planSlots: planSlots.map((slot) => {
+          if (slot.programId !== programId) return slot;
+          const seedId = defaults.find((d) => d.blockNumber === slot.blockNumber)?.programId;
+          const replacement = remaining.find((p) => p.id === seedId) ?? remaining[0];
+          return { ...slot, programId: replacement.id };
+        }),
+      });
+    }
     showToast("Program deleted");
   };
 
@@ -385,8 +488,13 @@ export function AppShell() {
         : slot
     );
 
-    await saveCycle(closedCycle);
-    await saveCycle(nextCycle);
+    try {
+      await saveCycle(closedCycle);
+      await saveCycle(nextCycle);
+    } catch {
+      reportSaveFailure();
+      return;
+    }
 
     setCycles((prev) => [
       nextCycle,
@@ -409,6 +517,8 @@ export function AppShell() {
   const handleResumeSession = (session: WorkoutSession) => {
     setActiveSessionId(session.id);
     setActiveTab("workout");
+    // Week/day selection belongs to the active block; logs from past blocks just open
+    if (session.cycleId !== activeCycle?.id) return;
     persistSettings({
       ...settings,
       selectedWeek: session.week,
@@ -417,20 +527,35 @@ export function AppShell() {
   };
 
   const handleDeleteSession = async (sessionId: string) => {
-    await removeSession(sessionId);
+    if (!window.confirm("Delete this workout log? This cannot be undone.")) return;
+    // Drop queued edits first so a late save can't bring the log back
+    pendingSavesRef.current.delete(sessionId);
+    try {
+      await removeSession(sessionId);
+    } catch {
+      reportSaveFailure();
+      return;
+    }
     setSessions((prev) => prev.filter((s) => s.id !== sessionId));
     if (activeSessionId === sessionId) setActiveSessionId(null);
     showToast("Session deleted");
   };
 
   const handleImportBackup = async (payload: BackupPayload) => {
+    await flushPendingSaves();
     const hydrated = await importDatabase(payload);
+    pendingSavesRef.current.clear();
     setPrograms(hydrated.programs);
     setCycles(hydrated.cycles);
     setSessions(hydrated.sessions);
     setSettings(hydrated.settings);
     setActiveSessionId(null);
     showToast("Data restored from backup");
+  };
+
+  const handleExportBackup = async () => {
+    await flushPendingSaves();
+    return exportDatabase();
   };
 
   if (loadError) {
@@ -485,8 +610,10 @@ export function AppShell() {
   return (
     <div className="min-h-screen bg-[#050707] text-[#f2f6f5]">
       <main
-        className={`mx-auto max-w-lg px-3 pt-4 safe-bottom ${
-          timer ? "pb-28" : "pb-10"
+        className={`mx-auto max-w-lg px-3 pt-[calc(env(safe-area-inset-top)+1rem)] ${
+          timer
+            ? "pb-[calc(env(safe-area-inset-bottom)+7rem)]"
+            : "pb-[calc(env(safe-area-inset-bottom)+2.5rem)]"
         }`}
       >
         <PwaRegister />
@@ -601,7 +728,7 @@ export function AppShell() {
               unit={settings.unit}
               onResumeSession={handleResumeSession}
               onDeleteSession={handleDeleteSession}
-              onExportBackup={exportDatabase}
+              onExportBackup={handleExportBackup}
               onImportBackup={handleImportBackup}
             />
           )}
@@ -618,14 +745,23 @@ export function AppShell() {
           running={timer.running}
           soundEnabled={settings.soundEnabled}
           onToggleRunning={() =>
-            setTimer((prev) => (prev ? { ...prev, running: !prev.running } : null))
+            setTimer((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    running: !prev.running,
+                    endsAt: Date.now() + prev.remaining * 1000,
+                  }
+                : null
+            )
           }
           onAdjust={(delta) =>
             setTimer((prev) => {
               if (!prev) return null;
-              const nextRem = Math.max(5, prev.remaining + delta);
+              const nextRem = Math.max(Math.min(5, prev.remaining), prev.remaining + delta);
               return {
                 ...prev,
+                endsAt: Date.now() + nextRem * 1000,
                 remaining: nextRem,
                 total: Math.max(prev.total, nextRem),
               };
@@ -651,7 +787,9 @@ export function AppShell() {
       {toast && (
         <div
           className={`fixed left-1/2 z-50 -translate-x-1/2 rounded-full border border-[#245946] bg-[#10271e]/95 px-4 py-2 text-xs font-semibold text-[#6ee7b7] shadow-xl backdrop-blur ${
-            timer ? "bottom-24" : "bottom-5"
+            timer
+              ? "bottom-[calc(env(safe-area-inset-bottom)+6rem)]"
+              : "bottom-[calc(env(safe-area-inset-bottom)+1.25rem)]"
           }`}
         >
           {toast}
