@@ -5,12 +5,17 @@ create sequence if not exists sync_rev;
 
 create table if not exists sync_records (
   user_id    text   not null,
-  kind       text   not null check (kind in ('programs', 'cycles', 'sessions', 'settings')),
+  kind       text   not null check (kind in ('programs', 'cycles', 'sessions', 'settings', 'measurements')),
   id         text   not null,
   data       jsonb,                 -- null marks a deleted record
   updated_at bigint not null,       -- when the edit was made (epoch ms); newest wins
   rev        bigint not null,       -- server order; clients pull everything after their cursor
   primary key (user_id, kind, id)
 );
+
+-- Databases created before measurements existed
+alter table sync_records drop constraint if exists sync_records_kind_check;
+alter table sync_records add constraint sync_records_kind_check
+  check (kind in ('programs', 'cycles', 'sessions', 'settings', 'measurements'));
 
 create index if not exists sync_records_user_rev on sync_records (user_id, rev);

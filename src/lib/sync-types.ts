@@ -1,4 +1,4 @@
-export const SYNC_KINDS = ["programs", "cycles", "sessions", "settings"] as const;
+export const SYNC_KINDS = ["programs", "cycles", "sessions", "settings", "measurements"] as const;
 export type SyncKind = (typeof SYNC_KINDS)[number];
 
 export interface SyncRecord {

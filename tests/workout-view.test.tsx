@@ -2,9 +2,11 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { useEffect, useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { BlockSummaryCard } from "@/components/BlockSummaryCard";
+import { BodyPanel } from "@/components/BodyPanel";
 import { ProgressView } from "@/components/ProgressView";
 import { WorkoutView } from "@/components/WorkoutView";
-import type { WorkoutSession } from "@/lib/types";
+import type { ExercisePref, WorkoutSession } from "@/lib/types";
 import { createSessionFromDay } from "@/lib/utils";
 import { cycleFor, finishedSession, programs } from "./helpers";
 
@@ -23,6 +25,7 @@ function Screen({ history }: { history: WorkoutSession[] }) {
   const [session, setSession] = useState(() =>
     createSessionFromDay(program, cycle, day, 2, history, "kg")
   );
+  const [prefs, setPrefs] = useState<Record<string, ExercisePref>>({});
   useEffect(() => {
     current = session;
   }, [session]);
@@ -33,6 +36,7 @@ function Screen({ history }: { history: WorkoutSession[] }) {
       onSelectWeek={vi.fn()} onSelectDay={vi.fn()} onUpdateSession={setSession}
       onFinishSession={vi.fn()} onStartFreshSession={vi.fn()} onTriggerRest={onRest}
       onRememberSwap={onSwap} onNewRecord={onRecord}
+      exercisePrefs={prefs} onChangePref={(n, p) => setPrefs({ ...prefs, [n.toLowerCase()]: p })}
     />
   );
 }
@@ -144,11 +148,70 @@ it("shows weekly sets against the plan", () => {
   render(
     <ProgressView
       sessions={[finishedSession(program, 0, 1, 0)]} cycles={[cycle]} activeCycle={cycle}
-      program={program} currentWeek={1} unit="kg"
+      program={program} programs={programs} currentWeek={1} unit="kg"
+      measurements={[]} onSaveMeasurement={vi.fn()} onDeleteMeasurement={vi.fn()}
     />
   );
   expect(screen.getByText("Weekly Sets vs Plan")).toBeTruthy();
   expect(screen.getAllByText(/^[1-9]\d* \/ \d+$/).length).toBeGreaterThan(0);
   fireEvent.click(screen.getByRole("button", { name: "W2" }));
   expect(screen.queryAllByText(/^[1-9]\d* \/ \d+$/)).toHaveLength(0);
+});
+
+describe("exercise tools", () => {
+  const open = (label: string) => fireEvent.click(screen.getAllByRole("button", { name: label })[0]);
+
+  it("show warm-ups without adding sets, and plates per side", () => {
+    render(<Screen history={[]} />);
+    type("weight", "60");
+    const before = current.exercises[0].sets.length;
+    open("Warm-up");
+    fireEvent.click(screen.getByRole("button", { name: "25 kg × 10" }));
+    expect(current.exercises[0].sets).toHaveLength(before);
+    expect(current.exercises.flatMap((e) => e.sets).some((x) => x.completed)).toBe(false);
+
+    open("Plates");
+    expect(screen.getByText("60 kg = 20 kg bar + 20 kg each side")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "15" }));
+    expect(screen.getByText("60 kg = 15 kg bar + 22.5 kg each side")).toBeTruthy();
+  });
+
+  it("keep a note with the exercise", () => {
+    render(<Screen history={[]} />);
+    open("Add note");
+    fireEvent.change(screen.getByLabelText(`Note for ${name}`), { target: { value: "seat at 4" } });
+    open("Save Note");
+    expect(screen.getByText("seat at 4")).toBeTruthy();
+    expect(screen.getAllByRole("button", { name: "Edit note" })).toHaveLength(1);
+  });
+});
+
+it("warns about a stalled lift and offers a swap", () => {
+  const flat = [0, 1, 2].map((i) =>
+    finishedSession(program, 0, 1, i * 10, () => ({ weight: "20", reps: "6" }))
+  );
+  render(<Screen history={flat} />);
+  expect(screen.getAllByText(/No progress in your last 3 workouts/).length).toBeGreaterThan(0);
+  fireEvent.click(screen.getAllByRole("button", { name: "Swap it" })[0]);
+  expect(screen.getByText("Swap Exercise")).toBeTruthy();
+});
+
+it("saves only the measurements that were filled in", () => {
+  const save = vi.fn();
+  render(<BodyPanel measurements={[]} unit="kg" onSave={save} onDelete={vi.fn()} />);
+  fireEvent.change(screen.getByLabelText("Body weight (kg)"), { target: { value: "72,5" } });
+  fireEvent.click(screen.getByRole("button", { name: "Save Measurements" }));
+  expect(save.mock.calls[0][0].values).toEqual({ weight: 72.5 });
+});
+
+it("summarises a finished block", () => {
+  const done = { ...cycle, status: "completed" as const };
+  render(
+    <BlockSummaryCard
+      cycles={[done]} programs={programs} unit="kg"
+      sessions={[finishedSession(program, 0, 1, 0), finishedSession(program, 0, 2, 10, () => ({ weight: "55" }))]}
+    />
+  );
+  expect(screen.getByText("+10.0% on average")).toBeTruthy();
+  expect(screen.getByText(`Training days: 2 of ${program.days.length * 4}`)).toBeTruthy();
 });

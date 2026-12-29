@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import {
   beatsRecord,
   bestE1RMBefore,
+  detectStall,
+  getBlockSummary,
   isBodyweightExercise,
   suggestLoad,
 } from "@/lib/progression";
@@ -90,5 +92,65 @@ describe("records", () => {
   });
   it("don't fire the first time an exercise is logged", () => {
     expect(beatsRecord(100, bestE1RMBefore(name, [old], old, "kg"))).toBe(false);
+  });
+});
+
+describe("stall warning", () => {
+  const program = programs[0];
+  const { name, repRange } = finishedSession(program, 0, 1, 0).exercises[0];
+  const run = (rows: [string, string][], extra = {}) =>
+    detectStall(
+      name,
+      repRange,
+      rows.map(([weight, reps], i) => ({
+        ...finishedSession(program, 0, 1, i * 10, () => ({ weight, reps })),
+        ...extra,
+      })),
+      "current",
+      "kg"
+    );
+
+  it("appears after three workouts without progress", () => {
+    expect(run([["50", "6"], ["50", "6"]])).toBeNull();
+    expect(run([["50", "6"], ["50", "6"], ["50", "5"]])).toMatchObject({ action: "stalled", weight: "45" });
+  });
+  it("stays away while reps or weight are improving", () => {
+    expect(run([["50", "6"], ["50", "7"], ["50", "7"]])).toBeNull();
+    expect(run([["50", "6"], ["50", "6"], ["52.5", "6"]])).toBeNull();
+  });
+  it("doesn't repeat right after easing off", () => {
+    expect(run([["50", "6"], ["50", "6"], ["50", "6"], ["45", "6"]])).toBeNull();
+    expect(run([["50", "6"], ["45", "6"], ["47.5", "6"]])).toBeNull();
+  });
+  it("ignores easy weeks", () => {
+    expect(run([["50", "6"], ["50", "6"], ["50", "6"]], { easyWeek: true })).toBeNull();
+  });
+  it("goes by reps for bodyweight moves", () => {
+    expect(run([["", "10"], ["", "10"], ["", "10"]])).toMatchObject({ action: "stalled", weight: "" });
+    expect(run([["", "10"], ["", "11"], ["", "12"]])).toBeNull();
+  });
+});
+
+describe("block summary", () => {
+  const program = programs[0];
+  const n = program.days.length;
+  const week = (w: 1 | 2 | 3 | 4) =>
+    program.days.map((_, i) =>
+      finishedSession(program, i, w, w * 100 + i, () => ({ weight: String(50 + (w - 1) * 5) }))
+    );
+
+  it("reports strength, sets and missed days", () => {
+    const logs = [...week(1), ...week(2), ...week(3), ...week(4).slice(1)];
+    const s = getBlockSummary(program, "cycle_test", logs, "kg");
+    expect([s.daysDone, s.daysPlanned]).toEqual([n * 4 - 1, n * 4]);
+    expect(s.missed).toEqual([{ week: 4, days: [program.days[0].name] }]);
+    expect(Math.max(...s.lifts.map((l) => l.change))).toBeCloseTo(30);
+    expect(s.muscles.some((m) => m.done < m.planned)).toBe(true);
+    expect(s.muscles.every((m) => m.done > 0)).toBe(true);
+  });
+  it("still works when the program was deleted", () => {
+    const s = getBlockSummary(undefined, "cycle_test", week(1), "kg");
+    expect(s.daysPlanned).toBe(0);
+    expect(s.muscles.every((m) => m.done > 0 && m.planned === 0)).toBe(true);
   });
 });

@@ -44,6 +44,11 @@ const CHECKS: Record<SyncKind, (item: Rec) => boolean> = {
         listOf(e.sets, (st) => strings(st, "id", "weight", "reps"))
     ),
   settings: (s) => s.id === "settings",
+  measurements: (m) =>
+    strings(m, "id", "date", "updatedAt") &&
+    (m.unit === "kg" || m.unit === "lb") &&
+    isRec(m.values) &&
+    Object.values(m.values).every((v) => typeof v === "number" && Number.isFinite(v)),
 };
 
 /** Whether the UI can safely render this record. */
@@ -59,6 +64,7 @@ export function isValidBackup(value: unknown): value is BackupPayload {
     value.programs.length > 0 &&
     listOf(value.cycles, CHECKS.cycles) &&
     listOf(value.sessions, CHECKS.sessions) &&
+    (value.measurements === undefined || listOf(value.measurements, CHECKS.measurements)) &&
     (value.settings == null || isRec(value.settings))
   );
 }

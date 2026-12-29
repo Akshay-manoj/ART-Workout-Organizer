@@ -10,12 +10,14 @@ import {
   estimateE1RM,
   isEasyWeek,
   parseNum,
+  calcDayPlannedSets,
   planDaySets,
+  stepFor,
   type PreviousPerformance,
 } from "./utils";
 
 export interface LoadSuggestion {
-  action: "up" | "hold" | "down" | "start";
+  action: "up" | "hold" | "down" | "start" | "stalled";
   /** Empty when there is no weight to suggest, such as for bodyweight work. */
   weight: string;
   reason: string;
@@ -25,12 +27,6 @@ function parseRepRange(text: string): { low: number; high: number } | null {
   const nums = (text.match(/\d+/g) ?? []).map(Number).filter((n) => n > 0);
   if (nums.length === 0) return null;
   return { low: Math.min(...nums), high: Math.max(...nums) };
-}
-
-/** Smallest sensible jump: light dumbbell and cable work moves in smaller steps. */
-function stepFor(weight: number, unit: Unit): number {
-  if (unit === "kg") return weight < 10 ? 1 : 2.5;
-  return weight < 20 ? 2.5 : 5;
 }
 
 const toText = (weight: number) => String(Math.round(weight * 100) / 100);
@@ -100,6 +96,59 @@ export function suggestLoad(
   return hold(`Add weight once every set reaches ${high} reps.`);
 }
 
+const STALL_WORKOUTS = 3;
+
+/** Advice when an exercise hasn't improved over its last three normal workouts. */
+export function detectStall(
+  exerciseName: string,
+  repRange: string,
+  sessions: WorkoutSession[],
+  currentId: string,
+  unit: Unit
+): LoadSuggestion | null {
+  const key = exerciseName.trim().toLowerCase();
+  const recent = sessions
+    .filter((s) => s.status === "completed" && s.id !== currentId && !s.easyWeek)
+    .sort((a, b) => b.startedAt.localeCompare(a.startedAt))
+    .flatMap((s) => {
+      const ex = s.exercises.find(
+        (e) => e.name.trim().toLowerCase() === key && e.repRange === repRange
+      );
+      const done = ex?.sets.filter((x) => x.completed && parseNum(x.reps) > 0) ?? [];
+      if (done.length === 0) return [];
+      const from = s.unit ?? unit;
+      return [
+        {
+          top: Math.max(...done.map((x) => parseNum(convertWeightText(x.weight, from, unit)))),
+          e1rm: Math.max(...done.map((x) => setE1RM(x, from, unit))),
+          reps: Math.max(...done.map((x) => parseNum(x.reps))),
+        },
+      ];
+    })
+    .slice(0, STALL_WORKOUTS)
+    .reverse();
+  if (recent.length < STALL_WORKOUTS) return null;
+
+  // Bodyweight moves have no weight to compare, so go by reps
+  const bodyweight = recent.every((r) => r.top === 0);
+  if (!bodyweight && recent.some((r) => r.top === 0)) return null;
+  const score = recent.map((r) => (bodyweight ? r.reps : r.e1rm));
+  if (score.slice(1).some((v) => beatsRecord(v, score[0]))) return null;
+  // Already eased off: give the build back up a chance
+  if (recent.some((r, i) => i > 0 && r.top < recent[i - 1].top * 0.95)) return null;
+
+  const top = recent[STALL_WORKOUTS - 1].top;
+  const step = stepFor(top * 0.9, unit);
+  const eased = Math.floor((top * 0.9) / step) * step;
+  return {
+    action: "stalled",
+    weight: eased > 0 ? toText(eased) : "",
+    reason: `No progress in your last ${STALL_WORKOUTS} workouts. ${
+      bodyweight ? "Take an easier day" : "Ease off and build back up"
+    }, or swap it.`,
+  };
+}
+
 /** Moves normally done without added weight, where a blank weight is fine. */
 export function isBodyweightExercise(name: string): boolean {
   return (
@@ -146,9 +195,12 @@ export interface MuscleWeek {
   planned: number;
 }
 
-/** Working sets logged per muscle in one week of a block, against the program. */
+/**
+ * Working sets logged per muscle in one week of a block, against the program.
+ * Without a program (since deleted), only what was logged is known.
+ */
 export function getMuscleWeek(
-  program: WorkoutProgram,
+  program: WorkoutProgram | undefined,
   cycleId: string,
   week: WeekNumber,
   sessions: WorkoutSession[]
@@ -160,8 +212,8 @@ export function getMuscleWeek(
     row[key] += count;
     rows.set(muscle, row);
   };
-  const easy = isEasyWeek(program, week);
-  for (const day of program.days) {
+  const easy = !!program && isEasyWeek(program, week);
+  for (const day of program?.days ?? []) {
     for (const { exercise, sets } of planDaySets(day, easy)) {
       add(exercise.muscleGroup, "planned", sets);
     }
@@ -173,4 +225,75 @@ export function getMuscleWeek(
     }
   }
   return [...rows.values()].sort((a, b) => b.planned - a.planned || b.done - a.done);
+}
+
+const WEEKS: WeekNumber[] = [1, 2, 3, 4];
+
+export interface BlockSummary {
+  /** Estimated max in the block's first and last workout with each lift, biggest gain first. */
+  lifts: { name: string; from: number; to: number; change: number }[];
+  muscles: MuscleWeek[];
+  missed: { week: WeekNumber; days: string[] }[];
+  daysDone: number;
+  daysPlanned: number;
+}
+
+export function getBlockSummary(
+  program: WorkoutProgram | undefined,
+  cycleId: string,
+  sessions: WorkoutSession[],
+  unit: Unit
+): BlockSummary {
+  const logs = sessions
+    .filter((s) => s.cycleId === cycleId && s.status === "completed")
+    .sort((a, b) => a.startedAt.localeCompare(b.startedAt));
+
+  const byLift = new Map<string, { name: string; results: number[] }>();
+  for (const s of logs) {
+    for (const ex of s.exercises) {
+      const best = Math.max(
+        0,
+        ...ex.sets.filter((x) => x.completed).map((x) => setE1RM(x, s.unit ?? unit, unit))
+      );
+      if (best === 0) continue;
+      const key = ex.name.trim().toLowerCase();
+      const lift = byLift.get(key) ?? { name: ex.name, results: [] };
+      lift.results.push(best);
+      byLift.set(key, lift);
+    }
+  }
+  const lifts = [...byLift.values()]
+    .filter((l) => l.results.length > 1)
+    .map(({ name, results }) => {
+      const from = results[0];
+      const to = results[results.length - 1];
+      return { name, from, to, change: ((to - from) / from) * 100 };
+    })
+    .sort((a, b) => b.change - a.change);
+
+  const totals = new Map<string, MuscleWeek>();
+  for (const week of WEEKS) {
+    for (const row of getMuscleWeek(program, cycleId, week, logs)) {
+      const total = totals.get(row.muscle) ?? { muscle: row.muscle, done: 0, planned: 0 };
+      total.done += row.done;
+      total.planned += row.planned;
+      totals.set(row.muscle, total);
+    }
+  }
+
+  const required = (program?.days ?? []).filter((d) => calcDayPlannedSets(d) > 0);
+  const finished = new Set(logs.map((s) => `${s.week}:${s.dayId}`));
+  const missed = WEEKS.map((week) => ({
+    week,
+    days: required.filter((d) => !finished.has(`${week}:${d.id}`)).map((d) => d.name),
+  })).filter((m) => m.days.length > 0);
+  const daysPlanned = required.length * WEEKS.length;
+
+  return {
+    lifts,
+    muscles: [...totals.values()].sort((a, b) => b.planned - a.planned || b.done - a.done),
+    missed,
+    daysDone: daysPlanned - missed.reduce((sum, m) => sum + m.days.length, 0),
+    daysPlanned,
+  };
 }

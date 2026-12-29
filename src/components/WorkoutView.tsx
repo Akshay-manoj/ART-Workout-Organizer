@@ -17,6 +17,7 @@ import {
   Zap,
 } from "lucide-react";
 import type {
+  ExercisePref,
   ExerciseSwap,
   ProgramCycle,
   SessionExerciseLog,
@@ -31,6 +32,7 @@ import { TECHNIQUE_META } from "@/lib/types";
 import {
   beatsRecord,
   bestE1RMBefore,
+  detectStall,
   isBodyweightExercise,
   setE1RM,
   suggestLoad,
@@ -51,6 +53,8 @@ import {
   uid,
 } from "@/lib/utils";
 
+import { ExerciseTools } from "./ExerciseTools";
+
 interface WorkoutViewProps {
   program: WorkoutProgram;
   cycle: ProgramCycle;
@@ -69,6 +73,8 @@ interface WorkoutViewProps {
   /** Use a replacement every time this exercise comes up, or null to go back to the program's. */
   onRememberSwap: (exerciseId: string, swap: ExerciseSwap | null) => void;
   onNewRecord: (message: string) => void;
+  exercisePrefs: Record<string, ExercisePref>;
+  onChangePref: (exerciseName: string, pref: ExercisePref) => void;
 }
 
 /** What a set still needs from the user, shown under its row. */
@@ -103,6 +109,8 @@ export function WorkoutView({
   onTriggerRest,
   onRememberSwap,
   onNewRecord,
+  exercisePrefs,
+  onChangePref,
 }: WorkoutViewProps) {
   // Edit a log in the unit it was recorded in
   const unit = activeSession.unit ?? displayUnit;
@@ -395,6 +403,12 @@ export function WorkoutView({
     );
   };
 
+  const openSwap = (ex: SessionExerciseLog) => {
+    setSwapTarget(ex);
+    setCustomSwapName("");
+    setRememberSwap(activeSession.status !== "completed");
+  };
+
   const handleConfirmSwap = (newName: string) => {
     const trimmed = newName.trim();
     if (!swapTarget || !trimmed) return;
@@ -439,10 +453,17 @@ export function WorkoutView({
     const meta = TECHNIQUE_META[ex.technique];
     const isGrouped = block.technique === "superset" || block.technique === "giant";
 
-    const suggestion =
+    const easyWeek = isEasyWeek(program, selectedWeek);
+    let suggestion =
       activeSession.status === "completed"
         ? null
-        : suggestLoad(prev, ex.repRange, unit, isEasyWeek(program, selectedWeek));
+        : suggestLoad(prev, ex.repRange, unit, easyWeek);
+    // Being ready for more weight, or resting already, isn't being stuck
+    if (activeSession.status !== "completed" && !easyWeek && suggestion?.action !== "up") {
+      suggestion =
+        detectStall(ex.name, ex.repRange, allSessions, activeSession.id, unit) ?? suggestion;
+    }
+    const stalled = suggestion?.action === "stalled";
     const canApply =
       !!suggestion?.weight &&
       ex.sets.some(
@@ -505,11 +526,7 @@ export function WorkoutView({
           </div>
           <button
             type="button"
-            onClick={() => {
-              setSwapTarget(ex);
-              setCustomSwapName("");
-              setRememberSwap(activeSession.status !== "completed");
-            }}
+            onClick={() => openSwap(ex)}
             className="flex shrink-0 items-center gap-1.5 rounded-lg border border-[#2a3633] bg-[#161e1c] px-2.5 py-1.5 text-xs font-medium text-[#d1ddd8] transition hover:border-[#3b4d48] hover:text-white active:scale-95"
           >
             <ArrowLeftRight className="h-3.5 w-3.5" />
@@ -541,7 +558,11 @@ export function WorkoutView({
           )}
           {suggestion && (
             <div className="mt-1.5 flex items-center justify-between gap-2 border-t border-[#1c2422] pt-1.5">
-              <p className="text-[11px] leading-relaxed text-[#a3b3ad]">
+              <p
+                className={`text-[11px] leading-relaxed ${
+                  stalled ? "text-[#eab459]" : "text-[#a3b3ad]"
+                }`}
+              >
                 {suggestion.weight && (
                   <span className="font-semibold text-[#e6eeeb]">
                     {suggestion.action === "hold" ? "Stay at" : "Try"} {suggestion.weight} {unit}.{" "}
@@ -549,6 +570,7 @@ export function WorkoutView({
                 )}
                 {suggestion.reason}
               </p>
+              <div className="flex shrink-0 flex-col gap-1.5">
               {canApply && (
                 <button
                   type="button"
@@ -558,6 +580,16 @@ export function WorkoutView({
                   Use {suggestion.weight} {unit}
                 </button>
               )}
+              {stalled && (
+                <button
+                  type="button"
+                  onClick={() => openSwap(ex)}
+                  className="rounded-lg border border-[#4d3d20] bg-[#211b11] px-2.5 py-1.5 text-[11px] font-semibold text-[#eab459] active:scale-95"
+                >
+                  Swap it
+                </button>
+              )}
+              </div>
             </div>
           )}
           {ex.technique === "straight" && firstWorkingWeight && ex.sets.length > 1 && (
@@ -571,6 +603,17 @@ export function WorkoutView({
             </button>
           )}
         </div>
+
+        <ExerciseTools
+          key={`${activeSession.id}:${ex.name}`}
+          name={ex.name}
+          weight={
+            ex.sets.find((s) => s.kind === "working" && !s.completed)?.weight || firstWorkingWeight
+          }
+          unit={unit}
+          pref={exercisePrefs[ex.name.trim().toLowerCase()] ?? {}}
+          onChangePref={(pref) => onChangePref(ex.name, pref)}
+        />
 
         {/* Sets Table */}
         <div className="mt-3">

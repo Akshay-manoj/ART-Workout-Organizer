@@ -8,6 +8,7 @@ import {
   onLocalChange,
   readOutbox,
   resetForAccount,
+  wipeDevice,
   type HydratedState,
 } from "./db";
 import { MAX_CHANGES, type SyncResponse, type SyncUser } from "./sync-types";
@@ -232,6 +233,32 @@ export async function signOut(): Promise<void> {
   if (error) throw new Error(error.message || "Could not sign out. Check your connection.");
   setSignedIn(false);
   setStatus({ state: "signed-out", user: null, message: null });
+}
+
+/** Permanently delete the account, its synced data and this device's copy. */
+export async function deleteAccount(password: string): Promise<void> {
+  if (running) await running;
+  let response: Response;
+  try {
+    response = await fetch("/api/account", {
+      method: "DELETE",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ password }),
+    });
+  } catch {
+    throw new Error("Connect to the internet to delete your account.");
+  }
+  if (!response.ok) {
+    const json = await response.json().catch(() => null);
+    throw new Error(json?.error ?? "Could not delete the account.");
+  }
+  if (pushTimer) clearTimeout(pushTimer);
+  if (running) await running;
+  await hooks?.flushLocal(); // so no late save survives the wipe
+  await wipeDevice();
+  hooks?.onAccountSwitch(await loadAndSeedDatabase());
+  setSignedIn(false);
+  setStatus({ state: "signed-out", user: null, lastSyncedAt: null, message: null });
 }
 
 export function startSync(next: SyncHooks): () => void {

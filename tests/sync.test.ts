@@ -9,7 +9,14 @@ class FakeServer {
   private rows = new Map<string, SyncRecord & { rev: number; owner: string }>();
   private rev = 0;
 
-  fetch = async (_url: string, init?: RequestInit): Promise<Response> => {
+  fetch = async (url: string, init?: RequestInit): Promise<Response> => {
+    if (url === "/api/account") {
+      if (JSON.parse(String(init?.body)).password !== "right") {
+        return Response.json({ error: "Invalid password" }, { status: 400 });
+      }
+      this.rows.clear();
+      return Response.json({ deleted: true });
+    }
     if (!init?.body) return Response.json({ user: this.user });
     const body = JSON.parse(String(init.body)) as SyncRequest;
     if (body.userId !== this.user.id) return Response.json({ error: "Other account" }, { status: 409 });
@@ -35,7 +42,7 @@ class FakeServer {
 
 /** A phone or computer with its own database and its own copy of the app. */
 class Device {
-  private idb = new IDBFactory();
+  idb = new IDBFactory();
   private storage = new Map<string, string>();
   db!: typeof import("@/lib/db");
   sync!: typeof import("@/lib/sync");
@@ -161,4 +168,84 @@ it("updates saved starter programs in the browser database, but not edited ones"
   const text = (id: string) => stored.programs.find((p) => p.id === id)?.description;
   expect(text(first.id)).toBe(first.description);
   expect(text(second.id)).toBe("mine");
+});
+
+const measurement = {
+  id: "body_2026-06-01", date: "2026-06-01", unit: "kg" as const,
+  values: { weight: 72.5 }, updatedAt: "2026-06-01T08:00:00.000Z",
+};
+
+it("syncs measurements and exercise notes", async () => {
+  const phone = await new Device().open();
+  await phone.syncNow();
+  const laptop = await new Device().open();
+  await laptop.syncNow();
+
+  const { settings } = await phone.use().db.loadAndSeedDatabase();
+  const exercisePrefs = { "leg press": { note: "seat at 4" } };
+  await phone.db.saveSettings({ ...settings, exercisePrefs });
+  await phone.db.saveMeasurement(measurement);
+  await phone.syncNow();
+  await laptop.syncNow();
+  const state = await laptop.db.loadAndSeedDatabase();
+  expect(state.measurements).toEqual([measurement]);
+  expect(state.settings.exercisePrefs).toEqual(exercisePrefs);
+});
+
+describe("deleting the account", () => {
+  it("changes nothing when the password is wrong", async () => {
+    const phone = await new Device().open();
+    await phone.db.saveSession(workout);
+    await phone.syncNow();
+    await expect(phone.sync.deleteAccount("wrong")).rejects.toThrow("Invalid password");
+    expect(phone.sync.getSyncStatus().signedIn).toBe(true);
+    expect(await phone.sessions()).toHaveLength(1);
+  });
+
+  it("clears the device, locks the app and leaves nothing to upload", async () => {
+    const phone = await new Device().open();
+    await phone.db.saveSession(workout);
+    await phone.db.saveMeasurement(measurement);
+    await phone.syncNow();
+    await phone.sync.deleteAccount("right");
+    expect(phone.sync.getSyncStatus()).toMatchObject({ signedIn: false, user: null });
+    const state = await phone.db.loadAndSeedDatabase();
+    expect([state.sessions, state.measurements]).toEqual([[], []]);
+    expect(await phone.db.getSyncMeta()).toBeNull();
+    expect(await phone.db.readOutbox(100, 1e6)).toEqual([]);
+  });
+});
+
+it("keeps measurements when restoring a backup made before they existed", async () => {
+  const phone = await new Device().open();
+  await phone.db.saveMeasurement(measurement);
+  const backup = await phone.db.exportDatabase();
+  expect(backup.measurements).toEqual([measurement]);
+  delete backup.measurements;
+  expect((await phone.db.importDatabase(backup)).measurements).toEqual([measurement]);
+  expect((await phone.db.exportDatabase()).measurements).toEqual([measurement]);
+});
+
+it("upgrades a device from the previous version without losing workouts", async () => {
+  const phone = new Device();
+  await new Promise<void>((resolve, reject) => {
+    const open = phone.idb.open("art-workout-organiser-db", 2);
+    open.onerror = () => reject(open.error);
+    open.onupgradeneeded = () => {
+      for (const n of ["programs", "cycles", "sessions", "settings", "meta"]) {
+        open.result.createObjectStore(n, { keyPath: "id" });
+      }
+      open.result.createObjectStore("outbox", { keyPath: ["kind", "id"] });
+      open.transaction!.objectStore("sessions").put(workout);
+    };
+    open.onsuccess = () => {
+      open.result.close();
+      resolve();
+    };
+  });
+  await phone.open();
+  expect(phone.db.canSync()).toBe(true); // the real database, not the fallback
+  expect((await phone.sessions()).map((s) => s.id)).toEqual([workout.id]);
+  await phone.db.saveMeasurement(measurement);
+  expect((await phone.db.loadAndSeedDatabase()).measurements).toEqual([measurement]);
 });

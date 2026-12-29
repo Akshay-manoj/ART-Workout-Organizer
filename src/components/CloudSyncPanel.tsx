@@ -2,7 +2,7 @@
 
 import { useState, useSyncExternalStore } from "react";
 import { Cloud, CloudOff, LogOut, RefreshCw } from "lucide-react";
-import { getSyncStatus, signOut, subscribeSyncStatus, syncNow } from "@/lib/sync";
+import { deleteAccount, getSyncStatus, signOut, subscribeSyncStatus, syncNow } from "@/lib/sync";
 
 const secondaryButton =
   "inline-flex items-center justify-center gap-1.5 rounded-lg border border-[#283430] bg-[#151c1a] px-2.5 py-2 text-xs font-medium text-[#cfdcd7] hover:border-[#18b77a] disabled:opacity-50";
@@ -10,6 +10,8 @@ const secondaryButton =
 export function CloudSyncPanel() {
   const status = useSyncExternalStore(subscribeSyncStatus, getSyncStatus, getSyncStatus);
   const [busy, setBusy] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const [password, setPassword] = useState("");
   const [notice, setNotice] = useState<{ text: string; isError: boolean } | null>(null);
 
   const run = async (action: () => Promise<void>) => {
@@ -82,6 +84,61 @@ export function CloudSyncPanel() {
             Sign Out
           </button>
         </div>
+      )}
+
+      {user && !deleting && (
+        <button
+          type="button"
+          onClick={() => setDeleting(true)}
+          className="mt-2 py-1 text-[11px] text-[#8c9a95] underline hover:text-[#f0838d]"
+        >
+          Delete my account
+        </button>
+      )}
+      {user && deleting && (
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            void run(() => deleteAccount(password));
+          }}
+          className="mt-3 space-y-2.5 rounded-xl border border-[#52292f] bg-[#181011] p-3"
+        >
+          <p className="text-xs text-[#f5b4ba]">
+            This permanently deletes your account, workouts, programs and measurements, here and in
+            the cloud. It can&apos;t be undone. Use Export JSON above first if you want a copy.
+          </p>
+          <input
+            type="password"
+            required
+            autoComplete="current-password"
+            aria-label="Your password"
+            placeholder="Your password"
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+            className="w-full rounded-xl border border-[#52292f] bg-[#141b19] px-3 py-2.5 text-sm text-[#f2f6f5] outline-none focus:border-[#f0838d]"
+          />
+          <div className="flex gap-2">
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => {
+                setDeleting(false);
+                setPassword("");
+                setNotice(null);
+              }}
+              className={`${secondaryButton} flex-1`}
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={busy || !password}
+              className="flex-1 rounded-lg bg-[#c2414d] px-2.5 py-2 text-xs font-bold text-white disabled:opacity-50"
+            >
+              {busy ? "Deleting…" : "Delete Everything"}
+            </button>
+          </div>
+        </form>
       )}
 
       {notice && (

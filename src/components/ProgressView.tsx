@@ -3,6 +3,7 @@
 import { useMemo, useState } from "react";
 import { Activity, Award, Flame, TrendingUp } from "lucide-react";
 import type {
+  Measurement,
   ProgramCycle,
   Unit,
   WeekNumber,
@@ -10,6 +11,9 @@ import type {
   WorkoutSession,
 } from "@/lib/types";
 import { getMuscleWeek } from "@/lib/progression";
+import { BlockSummaryCard } from "./BlockSummaryCard";
+import { BodyPanel } from "./BodyPanel";
+import { LineChart } from "./LineChart";
 import {
   calcSessionVolume,
   convertWeightText,
@@ -23,6 +27,10 @@ interface ProgressViewProps {
   cycles: ProgramCycle[];
   activeCycle: ProgramCycle;
   program: WorkoutProgram;
+  programs: WorkoutProgram[];
+  measurements: Measurement[];
+  onSaveMeasurement: (measurement: Measurement) => void;
+  onDeleteMeasurement: (id: string) => void;
   currentWeek: WeekNumber;
   unit: Unit;
 }
@@ -40,6 +48,10 @@ export function ProgressView({
   cycles,
   activeCycle,
   program,
+  programs,
+  measurements,
+  onSaveMeasurement,
+  onDeleteMeasurement,
   currentWeek,
   unit,
 }: ProgressViewProps) {
@@ -160,100 +172,6 @@ export function ProgressView({
 
   const maxMuscleSets = Math.max(1, ...muscleBreakdown.map((m) => m.sets));
 
-  // SVG chart helper
-  const renderLineChart = () => {
-    if (series.length === 0) return null;
-    const width = 340;
-    const height = 148;
-    const padX = 16;
-    const padY = 18;
-    const values = series.map((p) => p.e1rm);
-    const minV = Math.min(...values);
-    const maxV = Math.max(...values);
-    const span = Math.max(5, maxV - minV);
-
-    const coords = series.map((p, idx) => {
-      const x =
-        series.length === 1
-          ? width / 2
-          : padX + (idx / (series.length - 1)) * (width - padX * 2);
-      const y = height - padY - ((p.e1rm - minV) / span) * (height - padY * 2);
-      return { x, y, ...p };
-    });
-
-    const linePath = coords
-      .map((c, i) => `${i === 0 ? "M" : "L"} ${c.x.toFixed(1)} ${c.y.toFixed(1)}`)
-      .join(" ");
-    const areaPath = `${linePath} L ${coords[coords.length - 1].x.toFixed(1)} ${height - padY} L ${coords[0].x.toFixed(1)} ${height - padY} Z`;
-
-    return (
-      <div className="mt-3">
-        <svg viewBox={`0 0 ${width} ${height}`} className="w-full overflow-visible">
-          <defs>
-            <linearGradient id="emeraldGrad" x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stopColor="#18b77a" stopOpacity="0.32" />
-              <stop offset="100%" stopColor="#18b77a" stopOpacity="0.02" />
-            </linearGradient>
-          </defs>
-          <line
-            x1={padX}
-            y1={height - padY}
-            x2={width - padX}
-            y2={height - padY}
-            stroke="#222d2a"
-            strokeWidth="1"
-          />
-          {coords.length > 1 && <path d={areaPath} fill="url(#emeraldGrad)" />}
-          {coords.length > 1 && (
-            <path
-              d={linePath}
-              fill="none"
-              stroke="#1ed08b"
-              strokeWidth="2.5"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            />
-          )}
-          {coords.map((c, i) => (
-            <g key={i}>
-              <circle
-                cx={c.x}
-                cy={c.y}
-                r="4"
-                fill="#0b100f"
-                stroke="#1ed08b"
-                strokeWidth="2"
-              />
-              {(i === 0 || i === coords.length - 1 || coords.length <= 5) && (
-                <text
-                  x={c.x}
-                  y={height - 3}
-                  textAnchor="middle"
-                  fill="#7c8c86"
-                  fontSize="9"
-                >
-                  {c.label}
-                </text>
-              )}
-              {(i === coords.length - 1 || c.e1rm === bestPr?.e1rm) && (
-                <text
-                  x={c.x}
-                  y={Math.max(11, c.y - 8)}
-                  textAnchor="middle"
-                  fill="#4ad29d"
-                  fontSize="9.5"
-                  fontWeight="700"
-                >
-                  {Math.round(c.e1rm)}
-                </text>
-              )}
-            </g>
-          ))}
-        </svg>
-      </div>
-    );
-  };
-
   return (
     <div className="space-y-4">
       {/* KPI Grid */}
@@ -346,6 +264,15 @@ export function ProgressView({
         </div>
       </section>
 
+      <BlockSummaryCard cycles={cycles} programs={programs} sessions={sessions} unit={unit} />
+
+      <BodyPanel
+        measurements={measurements}
+        unit={unit}
+        onSave={onSaveMeasurement}
+        onDelete={onDeleteMeasurement}
+      />
+
       {/* Exercise Progression Chart */}
       <section className="rounded-2xl border border-[#202927] bg-[#101514] p-4">
         <div className="flex items-center justify-between gap-2">
@@ -380,7 +307,11 @@ export function ProgressView({
               </div>
             )}
 
-            {renderLineChart()}
+            <LineChart
+              points={series.map((p) => ({ label: p.label, value: p.e1rm }))}
+              highlight={bestPr?.e1rm}
+              minSpan={5}
+            />
           </>
         )}
       </section>

@@ -1,5 +1,5 @@
-import { getAuth } from "@/lib/server/auth";
 import { getPool } from "@/lib/server/db";
+import { fail, getUser } from "@/lib/server/user";
 import {
   MAX_CHANGES,
   MAX_RECORD_CHARS,
@@ -7,26 +7,11 @@ import {
   type SyncKind,
   type SyncRequest,
   type SyncResponse,
-  type SyncUser,
 } from "@/lib/sync-types";
 import { isValidRecord } from "@/lib/validate";
 
 const PAGE_SIZE = 200;
 const MAX_RECORDS_PER_USER = 20_000;
-
-function fail(status: number, error: string): Response {
-  return Response.json({ error }, { status });
-}
-
-async function getUser(): Promise<SyncUser | Response> {
-  const auth = getAuth();
-  if (!auth) return fail(503, "Cloud sync is not configured.");
-  const { data, error } = await auth.getSession();
-  if (data?.user) return { id: data.user.id, email: data.user.email };
-  // Don't report an auth outage as "signed out"
-  if (error && (error.status ?? 500) >= 500) return fail(502, "Sign-in service unavailable.");
-  return fail(401, "Not signed in.");
-}
 
 export async function GET(): Promise<Response> {
   const user = await getUser();

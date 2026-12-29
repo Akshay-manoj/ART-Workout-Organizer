@@ -22,7 +22,9 @@ import type {
   AppTab,
   BackupPayload,
   BlockNumber,
+  ExercisePref,
   ExerciseSwap,
+  Measurement,
   ProgramCycle,
   WeekNumber,
   WorkoutProgram,
@@ -33,9 +35,11 @@ import {
   exportDatabase,
   importDatabase,
   loadAndSeedDatabase,
+  removeMeasurement,
   removeProgram,
   removeSession,
   saveCycle,
+  saveMeasurement,
   saveProgram,
   saveSession,
   saveSettings,
@@ -88,6 +92,7 @@ export function AppShell() {
   const [programs, setPrograms] = useState<WorkoutProgram[]>([]);
   const [cycles, setCycles] = useState<ProgramCycle[]>([]);
   const [sessions, setSessions] = useState<WorkoutSession[]>([]);
+  const [measurements, setMeasurements] = useState<Measurement[]>([]);
   const [settings, setSettings] = useState<AppSettings>({
     id: "settings",
     unit: "kg",
@@ -169,6 +174,7 @@ export function AppShell() {
         setPrograms(state.programs);
         setCycles(state.cycles);
         setSessions(state.sessions);
+        setMeasurements(state.measurements);
         setSettings(state.settings);
         setReady(true);
       })
@@ -200,6 +206,7 @@ export function AppShell() {
         setPrograms(state.programs);
         setCycles(state.cycles);
         setSettings(state.settings);
+        setMeasurements(state.measurements);
         setSessions((prev) => {
           const stored = new Set(state.sessions.map((s) => s.id));
           const unsaved = prev.filter(
@@ -219,6 +226,7 @@ export function AppShell() {
         setCycles(state.cycles);
         setSettings(state.settings);
         setSessions(state.sessions);
+        setMeasurements(state.measurements);
         setActiveSessionId(null);
         setEditorTarget(null);
         setTimer(null);
@@ -357,6 +365,37 @@ export function AppShell() {
     if (swap) swaps[exerciseId] = swap;
     else delete swaps[exerciseId];
     persistSettings({ ...settings, swaps });
+  };
+
+  const handleChangePref = (exerciseName: string, pref: ExercisePref) => {
+    const exercisePrefs = { ...settings.exercisePrefs, [exerciseName.trim().toLowerCase()]: pref };
+    persistSettings({ ...settings, exercisePrefs });
+  };
+
+  const handleSaveMeasurement = async (measurement: Measurement) => {
+    try {
+      await saveMeasurement(measurement);
+    } catch {
+      reportSaveFailure();
+      return;
+    }
+    setMeasurements((prev) =>
+      [...prev.filter((m) => m.id !== measurement.id), measurement].sort((a, b) =>
+        a.date.localeCompare(b.date)
+      )
+    );
+    showToast("Measurements saved");
+  };
+
+  const handleDeleteMeasurement = async (id: string) => {
+    if (!window.confirm("Delete this day's measurements? This cannot be undone.")) return;
+    try {
+      await removeMeasurement(id);
+    } catch {
+      reportSaveFailure();
+      return;
+    }
+    setMeasurements((prev) => prev.filter((m) => m.id !== id));
   };
 
   const handleNewRecord = (message: string) => {
@@ -622,6 +661,7 @@ export function AppShell() {
     setPrograms(hydrated.programs);
     setCycles(hydrated.cycles);
     setSessions(hydrated.sessions);
+    setMeasurements(hydrated.measurements);
     setSettings(hydrated.settings);
     setActiveSessionId(null);
     showToast("Data restored from backup");
@@ -786,6 +826,8 @@ export function AppShell() {
               onTriggerRest={handleTriggerRest}
               onRememberSwap={handleRememberSwap}
               onNewRecord={handleNewRecord}
+              exercisePrefs={settings.exercisePrefs ?? {}}
+              onChangePref={handleChangePref}
             />
           )}
 
@@ -811,6 +853,10 @@ export function AppShell() {
               cycles={cycles}
               activeCycle={activeCycle}
               program={activeProgram}
+              programs={programs}
+              measurements={measurements}
+              onSaveMeasurement={handleSaveMeasurement}
+              onDeleteMeasurement={handleDeleteMeasurement}
               currentWeek={settings.selectedWeek}
               unit={settings.unit}
             />

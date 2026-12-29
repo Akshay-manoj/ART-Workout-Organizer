@@ -117,6 +117,12 @@ export function roundToIncrement(weight: number, unit: Unit): string {
   return formatWeightValue(rounded);
 }
 
+/** Smallest sensible jump: light dumbbell and cable work moves in smaller steps. */
+export function stepFor(weight: number, unit: Unit): number {
+  if (unit === "kg") return weight < 10 ? 1 : 2.5;
+  return weight < 20 ? 2.5 : 5;
+}
+
 export function estimateE1RM(weight: number, reps: number): number {
   if (weight <= 0 || reps <= 0) return 0;
   if (reps === 1) return weight;
@@ -414,6 +420,7 @@ export function createSessionFromDay(
     dayId: day.id,
     dayName: day.name,
     week,
+    easyWeek,
     unit,
     startedAt: now,
     updatedAt: now,

@@ -123,6 +123,7 @@ export interface WorkoutSession {
   dayId: string;
   dayName: string;
   week: WeekNumber;
+  easyWeek?: boolean;
   /** Unit the set weights were entered in. Stamped on load for older logs. */
   unit?: Unit;
   startedAt: string;
@@ -139,6 +140,23 @@ export interface ExerciseSwap {
   to: string;
 }
 
+export interface ExercisePref {
+  note?: string;
+  bar?: { weight: number; unit: Unit };
+}
+
+export type BodyField = "weight" | "waist" | "chest" | "arms" | "thighs";
+
+/** Body measurements for one day. */
+export interface Measurement {
+  id: string;
+  /** Local calendar day, YYYY-MM-DD. */
+  date: string;
+  unit: Unit;
+  values: Partial<Record<BodyField, number>>;
+  updatedAt: string;
+}
+
 export interface AppSettings {
   id: "settings";
   unit: Unit;
@@ -150,6 +168,8 @@ export interface AppSettings {
   planSlots?: PlanBlockSlot[];
   /** Exercises permanently replaced, by program exercise id. */
   swaps?: Record<string, ExerciseSwap>;
+  /** Notes and bar choice that stay with an exercise, by lowercase name. */
+  exercisePrefs?: Record<string, ExercisePref>;
   /** Last one-off data migration applied (see MIGRATION_VERSION in db.ts). */
   migrationVersion?: number;
 }
@@ -160,6 +180,8 @@ export interface BackupPayload {
   programs: WorkoutProgram[];
   cycles: ProgramCycle[];
   sessions: WorkoutSession[];
+  /** Missing from backups made before measurements existed. */
+  measurements?: Measurement[];
   settings: AppSettings | null;
 }
 
