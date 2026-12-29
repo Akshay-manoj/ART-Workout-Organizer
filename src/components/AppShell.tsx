@@ -41,6 +41,7 @@ import {
   triggerHaptic,
   uid,
 } from "@/lib/utils";
+import { startSync } from "@/lib/sync";
 import { PwaRegister } from "./PwaRegister";
 import { WorkoutView } from "./WorkoutView";
 import { PlanView } from "./PlanView";
@@ -175,6 +176,30 @@ export function AppShell() {
       clearTimeout(slowTimer);
     };
   }, []);
+
+  // Cloud sync: show changes pulled from other devices without disturbing unsaved work here
+  useEffect(() => {
+    if (!ready) return;
+    return startSync({
+      flushLocal: flushPendingSaves,
+      onRemoteChange: (state) => {
+        const pending = pendingSavesRef.current;
+        setPrograms(state.programs);
+        setCycles(state.cycles);
+        setSettings(state.settings);
+        setSessions((prev) => {
+          const stored = new Set(state.sessions.map((s) => s.id));
+          const unsaved = prev.filter(
+            (s) =>
+              !stored.has(s.id) &&
+              (pending.has(s.id) ||
+                (s.status === "in_progress" && s.updatedAt === s.startedAt))
+          );
+          return [...unsaved, ...state.sessions.map((s) => pending.get(s.id) ?? s)];
+        });
+      },
+    });
+  }, [ready, flushPendingSaves]);
 
   // Countdown rest timer, derived from the wall clock
   const timerRunning = timer?.running ?? false;
@@ -443,11 +468,8 @@ export function AppShell() {
     showToast("Program deleted");
   };
 
-  const planSlots = useMemo(() => {
-    return Array.isArray(settings.planSlots) && settings.planSlots.length === 5
-      ? settings.planSlots
-      : createDefaultPlanSlots();
-  }, [settings.planSlots]);
+  const planSlots =
+    settings.planSlots?.length === 5 ? settings.planSlots : createDefaultPlanSlots();
 
   const handleUpdateSlotProgram = (blockNumber: BlockNumber, programId: string) => {
     const nextSlots = planSlots.map((slot) =>

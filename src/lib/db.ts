@@ -5,7 +5,13 @@ import type {
   WorkoutProgram,
   WorkoutSession,
 } from "./types";
-import { TECHNIQUE_META } from "./types";
+import {
+  SYNC_KINDS,
+  type SyncKind,
+  type SyncRecord,
+  type SyncResponse,
+} from "./sync-types";
+import { isValidBackup, isValidRecord } from "./validate";
 import {
   createDefaultPlanSlots,
   createInitialCycle,
@@ -13,7 +19,7 @@ import {
 } from "./seed";
 
 const DB_NAME = "art-workout-organiser-db";
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 const LS_FALLBACK_KEY = "art-workout-organiser-fallback-v1";
 /** Bump when adding a one-off migration to migrateState(). */
 const MIGRATION_VERSION = 1;
@@ -23,6 +29,10 @@ const STORES = {
   cycles: "cycles",
   sessions: "sessions",
   settings: "settings",
+  /** Records changed on this device and not yet uploaded: { kind, id, updatedAt } */
+  outbox: "outbox",
+  /** Which account this device syncs with, and how far it has pulled */
+  meta: "meta",
 } as const;
 
 type StoreName = (typeof STORES)[keyof typeof STORES];
@@ -168,6 +178,12 @@ function openDB(): Promise<IDBDatabase> {
           if (!db.objectStoreNames.contains(STORES.settings)) {
             db.createObjectStore(STORES.settings, { keyPath: "id" });
           }
+          if (!db.objectStoreNames.contains(STORES.outbox)) {
+            db.createObjectStore(STORES.outbox, { keyPath: ["kind", "id"] });
+          }
+          if (!db.objectStoreNames.contains(STORES.meta)) {
+            db.createObjectStore(STORES.meta, { keyPath: "id" });
+          }
         } catch (err) {
           fail(err);
         }
@@ -193,7 +209,7 @@ function openDB(): Promise<IDBDatabase> {
       };
 
       request.onerror = () => fail(request.error);
-      request.onblocked = () => fail(new Error("IndexedDB open blocked by another tab."));
+      // If another tab holds an older version open, wait; the timeout above still applies
     } catch (err) {
       fail(err);
     }
@@ -256,26 +272,6 @@ function putOne<T>(db: IDBDatabase, storeName: StoreName, value: T): Promise<voi
       const tx = db.transaction(storeName, "readwrite");
       const store = tx.objectStore(storeName);
       const req = store.put(value);
-      req.onerror = () => reject(req.error);
-      tx.oncomplete = () => resolve();
-      tx.onabort = () => reject(tx.error ?? new Error("Transaction aborted."));
-      tx.onerror = () => reject(tx.error ?? new Error("Transaction failed."));
-    } catch (err) {
-      reject(err);
-    }
-  });
-}
-
-function deleteOne(
-  db: IDBDatabase,
-  storeName: StoreName,
-  key: IDBValidKey
-): Promise<void> {
-  return new Promise((resolve, reject) => {
-    try {
-      const tx = db.transaction(storeName, "readwrite");
-      const store = tx.objectStore(storeName);
-      const req = store.delete(key);
       req.onerror = () => reject(req.error);
       tx.oncomplete = () => resolve();
       tx.onabort = () => reject(tx.error ?? new Error("Transaction aborted."));
@@ -463,10 +459,10 @@ function migrateState(raw: HydratedState): {
 /** Replace the full contents of the given stores in one all-or-nothing transaction. */
 function replaceStores(
   db: IDBDatabase,
-  data: Partial<Record<StoreName, { id: string }[]>>
+  data: Partial<Record<SyncKind, { id: string }[]>>
 ): Promise<void> {
   return new Promise((resolve, reject) => {
-    const names = Object.keys(data) as StoreName[];
+    const names = Object.keys(data) as SyncKind[];
     const tx = db.transaction(names, "readwrite");
     tx.oncomplete = () => resolve();
     tx.onabort = () => reject(tx.error ?? new Error("Transaction aborted."));
@@ -564,7 +560,10 @@ export async function loadAndSeedDatabase(): Promise<HydratedState> {
         } else if (JSON.stringify(settings) !== JSON.stringify(state.settings)) {
           await putOne(db, STORES.settings, state.settings);
         }
-        if (stranded) window.localStorage.removeItem(LS_FALLBACK_KEY);
+        if (stranded) {
+          await runTx(db, ALL_STORES, enqueueEverything);
+          window.localStorage.removeItem(LS_FALLBACK_KEY);
+        }
 
         return state;
       });
@@ -584,6 +583,254 @@ export async function loadAndSeedDatabase(): Promise<HydratedState> {
   return initPromise;
 }
 
+// --- Change tracking for cloud sync ---------------------------------------------------
+
+const ALL_STORES = Object.values(STORES);
+
+interface OutboxEntry {
+  kind: SyncKind;
+  id: string;
+  updatedAt: number;
+}
+
+interface SyncMeta {
+  id: "sync";
+  userId: string;
+  cursor: number;
+}
+
+function req<T>(request: IDBRequest): Promise<T> {
+  return new Promise((resolve, reject) => {
+    request.onsuccess = () => resolve(request.result as T);
+    request.onerror = () => reject(request.error);
+  });
+}
+
+/** Run fn in one all-or-nothing transaction. fn may only await requests on that transaction. */
+async function runTx<T>(
+  db: IDBDatabase,
+  stores: StoreName[],
+  fn: (tx: IDBTransaction) => T | Promise<T>
+): Promise<T> {
+  const tx = db.transaction(stores, "readwrite");
+  const done = new Promise<void>((resolve, reject) => {
+    tx.oncomplete = () => resolve();
+    tx.onabort = () => reject(tx.error ?? new Error("Transaction aborted."));
+  });
+  done.catch(() => undefined);
+  let result: T;
+  try {
+    result = await fn(tx);
+  } catch (err) {
+    try {
+      tx.abort();
+    } catch {
+      // Already finished
+    }
+    throw err;
+  }
+  await done;
+  return result;
+}
+
+let localChangeListener: (() => void) | null = null;
+
+export function onLocalChange(listener: () => void): () => void {
+  localChangeListener = listener;
+  return () => {
+    if (localChangeListener === listener) localChangeListener = null;
+  };
+}
+
+function notifyLocalChange(): void {
+  localChangeListener?.();
+}
+
+/** Mark a record for upload, in the same transaction as the write itself. */
+function track(tx: IDBTransaction, kind: SyncKind, id: string, updatedAt = Date.now()): void {
+  const entry: OutboxEntry = { kind, id, updatedAt };
+  tx.objectStore(STORES.outbox).put(entry);
+}
+
+async function saveTracked(kind: SyncKind, item: { id: string }): Promise<void> {
+  await withDB((db) =>
+    runTx(db, [kind, STORES.outbox], (tx) => {
+      tx.objectStore(kind).put(item);
+      track(tx, kind, item.id);
+    })
+  );
+  notifyLocalChange();
+}
+
+async function removeTracked(kind: SyncKind, id: string): Promise<void> {
+  await withDB((db) =>
+    runTx(db, [kind, STORES.outbox], (tx) => {
+      tx.objectStore(kind).delete(id);
+      track(tx, kind, id);
+    })
+  );
+  notifyLocalChange();
+}
+
+/** The settings worth sharing. Which week/day is on screen stays per device. */
+function sharedSettings(s: AppSettings): string {
+  return JSON.stringify([
+    s.unit,
+    s.activeCycleId,
+    s.soundEnabled,
+    s.autoRestTimer,
+    s.planSlots,
+    s.migrationVersion,
+  ]);
+}
+
+/**
+ * When existing data was last really edited. Untouched defaults rank lowest, so a new
+ * device's starter programs never overwrite an account's history.
+ */
+function naturalTimestamp(kind: SyncKind, item: unknown): number {
+  const at = (iso?: string) => (iso && Date.parse(iso)) || 0;
+  if (kind === "sessions") return at((item as WorkoutSession).updatedAt);
+  if (kind === "cycles") return at((item as ProgramCycle).endDate) || 1;
+  if (kind === "programs") {
+    const p = item as WorkoutProgram;
+    return p.updatedAt === p.createdAt ? 0 : at(p.updatedAt);
+  }
+  return 0;
+}
+
+/** Queue everything on the device that isn't queued already. */
+async function enqueueEverything(tx: IDBTransaction): Promise<void> {
+  for (const kind of SYNC_KINDS) {
+    const items = await req<{ id: string }[]>(tx.objectStore(kind).getAll());
+    for (const item of items) {
+      const queued = await req(tx.objectStore(STORES.outbox).get([kind, item.id]));
+      if (!queued) track(tx, kind, item.id, naturalTimestamp(kind, item));
+    }
+  }
+}
+
+export function canSync(): boolean {
+  return !useFallbackStorage;
+}
+
+export async function getSyncMeta(): Promise<{ userId: string; cursor: number } | null> {
+  if (useFallbackStorage) return null;
+  return (await withDB((db) => getOne<SyncMeta>(db, STORES.meta, "sync"))) ?? null;
+}
+
+/** Attach this device to an account for the first time, merging what is already on it. */
+export async function linkAccount(userId: string): Promise<void> {
+  await withDB((db) =>
+    runTx(db, ALL_STORES, async (tx) => {
+      tx.objectStore(STORES.outbox).clear();
+      await enqueueEverything(tx);
+      const meta: SyncMeta = { id: "sync", userId, cursor: 0 };
+      tx.objectStore(STORES.meta).put(meta);
+    })
+  );
+}
+
+/** Attach this device to a different account, discarding the previous account's local data. */
+export async function resetForAccount(userId: string): Promise<void> {
+  await withDB((db) =>
+    runTx(db, ALL_STORES, (tx) => {
+      for (const name of ALL_STORES) tx.objectStore(name).clear();
+      const meta: SyncMeta = { id: "sync", userId, cursor: 0 };
+      tx.objectStore(STORES.meta).put(meta);
+    })
+  );
+}
+
+/** Queue starter data an account doesn't have yet. */
+export async function enqueueMissing(): Promise<void> {
+  await withDB((db) => runTx(db, ALL_STORES, enqueueEverything));
+}
+
+/** The next batch of local changes to upload. */
+export async function readOutbox(maxCount: number, maxChars: number): Promise<SyncRecord[]> {
+  return withDB((db) =>
+    runTx(db, ALL_STORES, async (tx) => {
+      const entries = await req<OutboxEntry[]>(
+        tx.objectStore(STORES.outbox).getAll(null, maxCount)
+      );
+      const batch: SyncRecord[] = [];
+      let chars = 0;
+      for (const entry of entries) {
+        const data = (await req(tx.objectStore(entry.kind).get(entry.id))) ?? null;
+        chars += JSON.stringify(data).length;
+        if (batch.length > 0 && chars > maxChars) break;
+        batch.push({ ...entry, data });
+      }
+      return batch;
+    })
+  );
+}
+
+/** Store a sync response. Returns true if anything on this device changed. */
+export async function applySync(
+  userId: string,
+  pushed: SyncRecord[],
+  response: SyncResponse
+): Promise<boolean> {
+  const keyOf = (r: { kind: string; id: string }) => `${r.kind}:${r.id}`;
+  const pushedAt = new Map(pushed.map((r) => [keyOf(r), r.updatedAt]));
+
+  return withDB((db) =>
+    runTx(db, ALL_STORES, async (tx) => {
+      const outbox = tx.objectStore(STORES.outbox);
+      const queued = new Map(
+        (await req<OutboxEntry[]>(outbox.getAll())).map((e) => [keyOf(e), e.updatedAt])
+      );
+
+      // Uploaded, unless edited again while the request was in flight
+      for (const record of pushed) {
+        const key = keyOf(record);
+        if (queued.get(key) !== record.updatedAt) continue;
+        outbox.delete([record.kind, record.id]);
+        queued.delete(key);
+      }
+
+      let changed = false;
+      for (const record of response.records) {
+        const key = keyOf(record);
+        if (pushedAt.get(key) === record.updatedAt) continue; // our own change echoed back
+        const localEdit = queued.get(key);
+        if (localEdit !== undefined && localEdit > record.updatedAt) continue;
+
+        const store = tx.objectStore(record.kind);
+        if (record.data === null) {
+          store.delete(record.id);
+        } else if (!isValidRecord(record.kind, record.data)) {
+          continue;
+        } else if (record.kind === "settings") {
+          const remote = record.data as AppSettings;
+          const local = await req<AppSettings | undefined>(store.get("settings"));
+          store.put(
+            local && local.activeCycleId === remote.activeCycleId
+              ? {
+                  ...remote,
+                  selectedWeek: local.selectedWeek,
+                  selectedDayId: local.selectedDayId,
+                }
+              : remote
+          );
+        } else {
+          store.put(record.data);
+        }
+        outbox.delete([record.kind, record.id]);
+        changed = true;
+      }
+
+      const metaStore = tx.objectStore(STORES.meta);
+      const meta = await req<SyncMeta | undefined>(metaStore.get("sync"));
+      if (meta?.userId !== userId) throw new Error("Account changed during sync.");
+      metaStore.put({ ...meta, cursor: Math.max(meta.cursor, response.cursor) });
+      return changed;
+    })
+  );
+}
+
 function upsert<T extends { id: string }>(items: T[], item: T): T[] {
   return items.some((i) => i.id === item.id)
     ? items.map((i) => (i.id === item.id ? item : i))
@@ -598,7 +845,7 @@ export async function saveProgram(program: WorkoutProgram): Promise<void> {
     writeFallback({ ...state, programs: upsert(state.programs, program) });
     return;
   }
-  await withDB((db) => putOne(db, STORES.programs, program));
+  await saveTracked("programs", program);
 }
 
 export async function removeProgram(programId: string): Promise<void> {
@@ -610,7 +857,7 @@ export async function removeProgram(programId: string): Promise<void> {
     });
     return;
   }
-  await withDB((db) => deleteOne(db, STORES.programs, programId));
+  await removeTracked("programs", programId);
 }
 
 export async function saveCycle(cycle: ProgramCycle): Promise<void> {
@@ -619,7 +866,7 @@ export async function saveCycle(cycle: ProgramCycle): Promise<void> {
     writeFallback({ ...state, cycles: upsert(state.cycles, cycle) });
     return;
   }
-  await withDB((db) => putOne(db, STORES.cycles, cycle));
+  await saveTracked("cycles", cycle);
 }
 
 export async function saveSession(session: WorkoutSession): Promise<void> {
@@ -628,7 +875,7 @@ export async function saveSession(session: WorkoutSession): Promise<void> {
     writeFallback({ ...state, sessions: upsert(state.sessions, session) });
     return;
   }
-  await withDB((db) => putOne(db, STORES.sessions, session));
+  await saveTracked("sessions", session);
 }
 
 export async function removeSession(sessionId: string): Promise<void> {
@@ -640,7 +887,7 @@ export async function removeSession(sessionId: string): Promise<void> {
     });
     return;
   }
-  await withDB((db) => deleteOne(db, STORES.sessions, sessionId));
+  await removeTracked("sessions", sessionId);
 }
 
 export async function saveSettings(settings: AppSettings): Promise<void> {
@@ -648,7 +895,17 @@ export async function saveSettings(settings: AppSettings): Promise<void> {
     writeFallback({ ...readFallback(), settings });
     return;
   }
-  await withDB((db) => putOne(db, STORES.settings, settings));
+  let changed = false;
+  await withDB((db) =>
+    runTx(db, [STORES.settings, STORES.outbox], async (tx) => {
+      const store = tx.objectStore(STORES.settings);
+      const current = await req<AppSettings | undefined>(store.get("settings"));
+      changed = !current || sharedSettings(current) !== sharedSettings(settings);
+      store.put(settings);
+      if (changed) track(tx, "settings", "settings");
+    })
+  );
+  if (changed) notifyLocalChange();
 }
 
 export async function exportDatabase(): Promise<BackupPayload> {
@@ -668,56 +925,6 @@ export async function exportDatabase(): Promise<BackupPayload> {
   });
 }
 
-/** Reject anything the UI could not render, before existing data is touched. */
-export function isValidBackup(value: unknown): value is BackupPayload {
-  type Rec = Record<string, unknown>;
-  const isRec = (v: unknown): v is Rec => typeof v === "object" && v !== null;
-  const listOf = (v: unknown, check: (item: Rec) => boolean) =>
-    Array.isArray(v) && v.every((item) => isRec(item) && check(item));
-  const strings = (item: Rec, ...keys: string[]) =>
-    keys.every((k) => typeof item[k] === "string");
-  const isTechnique = (v: unknown) => typeof v === "string" && Object.hasOwn(TECHNIQUE_META, v);
-
-  if (!isRec(value)) return false;
-  return (
-    listOf(
-      value.programs,
-      (p) =>
-        strings(p, "id", "name", "createdAt", "updatedAt") &&
-        listOf(p.weekPhases, (w) => typeof w.week === "number") &&
-        (p.weekPhases as unknown[]).length > 0 &&
-        listOf(
-          p.days,
-          (d) =>
-            strings(d, "id", "name") &&
-            listOf(
-              d.groups,
-              (g) =>
-                strings(g, "id") &&
-                isTechnique(g.technique) &&
-                listOf(g.exercises, (e) => strings(e, "id", "name"))
-            )
-        ) &&
-        (p.days as unknown[]).length > 0
-    ) &&
-    (value.programs as unknown[]).length > 0 &&
-    listOf(value.cycles, (c) => strings(c, "id", "programId", "startDate")) &&
-    listOf(
-      value.sessions,
-      (s) =>
-        strings(s, "id", "cycleId", "dayId", "startedAt") &&
-        listOf(
-          s.exercises,
-          (e) =>
-            strings(e, "exerciseId", "name") &&
-            isTechnique(e.technique) &&
-            listOf(e.sets, (st) => strings(st, "id", "weight", "reps"))
-        )
-    ) &&
-    (value.settings == null || isRec(value.settings))
-  );
-}
-
 export async function importDatabase(payload: BackupPayload): Promise<HydratedState> {
   if (!isValidBackup(payload)) throw new Error("Invalid backup file format.");
 
@@ -732,14 +939,27 @@ export async function importDatabase(payload: BackupPayload): Promise<HydratedSt
   if (useFallbackStorage) {
     writeFallback(state);
   } else {
+    const data: Record<SyncKind, { id: string }[]> = {
+      programs: state.programs,
+      cycles: state.cycles,
+      sessions: state.sessions,
+      settings: [state.settings],
+    };
     await withDB((db) =>
-      replaceStores(db, {
-        programs: state.programs,
-        cycles: state.cycles,
-        sessions: state.sessions,
-        settings: [state.settings],
+      runTx(db, ALL_STORES, async (tx) => {
+        for (const kind of SYNC_KINDS) {
+          const store = tx.objectStore(kind);
+          // Tracking the old ids too uploads deletions for anything the backup lacks
+          for (const id of await req<string[]>(store.getAllKeys())) track(tx, kind, id);
+          store.clear();
+          for (const item of data[kind]) {
+            store.put(item);
+            track(tx, kind, item.id);
+          }
+        }
       })
     );
+    notifyLocalChange();
   }
   return state;
 }

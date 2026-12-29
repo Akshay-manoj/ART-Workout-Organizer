@@ -12,7 +12,7 @@ import {
 } from "lucide-react";
 import type { BackupPayload, ProgramCycle, Unit, WorkoutSession } from "@/lib/types";
 import { TECHNIQUE_META } from "@/lib/types";
-import { isValidBackup } from "@/lib/db";
+import { isValidBackup } from "@/lib/validate";
 import {
   calcSessionSetStats,
   calcSessionVolume,
@@ -20,6 +20,8 @@ import {
   formatDateFull,
   formatDuration,
 } from "@/lib/utils";
+
+import { CloudSyncPanel } from "./CloudSyncPanel";
 
 interface HistoryViewProps {
   sessions: WorkoutSession[];
@@ -158,6 +160,8 @@ export function HistoryView({
           <p className="mt-2 text-center text-[11px] text-[#4ad29d]">{backupStatus}</p>
         )}
       </section>
+
+      <CloudSyncPanel />
 
       {/* Session List */}
       {filtered.length === 0 ? (

@@ -1,0 +1,64 @@
+import type { SyncKind } from "./sync-types";
+import type { BackupPayload } from "./types";
+import { TECHNIQUE_META } from "./types";
+
+type Rec = Record<string, unknown>;
+
+const isRec = (v: unknown): v is Rec =>
+  typeof v === "object" && v !== null && !Array.isArray(v);
+const listOf = (v: unknown, check: (item: Rec) => boolean): v is Rec[] =>
+  Array.isArray(v) && v.every((item) => isRec(item) && check(item));
+const strings = (item: Rec, ...keys: string[]) =>
+  keys.every((k) => typeof item[k] === "string");
+const isTechnique = (v: unknown) =>
+  typeof v === "string" && Object.hasOwn(TECHNIQUE_META, v);
+
+const CHECKS: Record<SyncKind, (item: Rec) => boolean> = {
+  programs: (p) =>
+    strings(p, "id", "name", "createdAt", "updatedAt") &&
+    listOf(p.weekPhases, (w) => typeof w.week === "number") &&
+    p.weekPhases.length > 0 &&
+    listOf(
+      p.days,
+      (d) =>
+        strings(d, "id", "name") &&
+        listOf(
+          d.groups,
+          (g) =>
+            strings(g, "id") &&
+            isTechnique(g.technique) &&
+            listOf(g.exercises, (e) => strings(e, "id", "name"))
+        )
+    ) &&
+    p.days.length > 0,
+  cycles: (c) =>
+    strings(c, "id", "programId", "startDate") && typeof c.cycleNumber === "number",
+  sessions: (s) =>
+    strings(s, "id", "cycleId", "dayId", "startedAt", "updatedAt") &&
+    typeof s.week === "number" &&
+    listOf(
+      s.exercises,
+      (e) =>
+        strings(e, "exerciseId", "name") &&
+        isTechnique(e.technique) &&
+        listOf(e.sets, (st) => strings(st, "id", "weight", "reps"))
+    ),
+  settings: (s) => s.id === "settings",
+};
+
+/** Whether the UI can safely render this record. */
+export function isValidRecord(kind: SyncKind, data: unknown): boolean {
+  return isRec(data) && CHECKS[kind](data);
+}
+
+/** Reject anything the UI could not render, before existing data is touched. */
+export function isValidBackup(value: unknown): value is BackupPayload {
+  return (
+    isRec(value) &&
+    listOf(value.programs, CHECKS.programs) &&
+    value.programs.length > 0 &&
+    listOf(value.cycles, CHECKS.cycles) &&
+    listOf(value.sessions, CHECKS.sessions) &&
+    (value.settings == null || isRec(value.settings))
+  );
+}

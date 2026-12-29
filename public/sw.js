@@ -1,4 +1,4 @@
-const CACHE_NAME = "art-workout-pwa-v7";
+const CACHE_NAME = "art-workout-pwa-v8";
 const APP_SHELL = ["/", "/manifest.webmanifest", "/icons/icon-192.png", "/icons/icon-512.png"];
 
 // Cache the shell plus the JS/CSS its HTML references. The first visit loads those before
@@ -49,7 +49,8 @@ self.addEventListener("fetch", (event) => {
     event.respondWith(
       fetch(request)
         .then((response) => {
-          if (response.ok) {
+          // Query strings can carry one-time tokens (password reset), so never store those
+          if (response.ok && !url.search) {
             const clone = response.clone();
             caches.open(CACHE_NAME).then((cache) => cache.put(request, clone));
           }
