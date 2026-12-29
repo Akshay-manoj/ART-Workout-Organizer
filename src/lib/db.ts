@@ -12,6 +12,7 @@ import {
   type SyncRecord,
   type SyncResponse,
 } from "./sync-types";
+import { cleanTrainingDays } from "./schedule";
 import { isValidBackup, isValidRecord } from "./validate";
 import {
   createDefaultPlanSlots,
@@ -409,6 +410,7 @@ function normalizeState(raw: HydratedState): HydratedState {
         ? raw.settings.planSlots
         : createDefaultPlanSlots(),
     swaps: raw.settings?.swaps,
+    trainingDays: cleanTrainingDays(raw.settings?.trainingDays),
     exercisePrefs: raw.settings?.exercisePrefs,
     migrationVersion: raw.settings?.migrationVersion,
   };
@@ -729,6 +731,7 @@ function sharedSettings(s: AppSettings): string {
     s.autoRestTimer,
     s.planSlots,
     s.swaps,
+    s.trainingDays,
     s.exercisePrefs,
     s.migrationVersion,
   ]);

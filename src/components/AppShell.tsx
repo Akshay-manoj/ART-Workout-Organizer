@@ -56,7 +56,9 @@ import {
   uid,
 } from "@/lib/utils";
 import { getSyncStatus, startSync, subscribeSyncStatus } from "@/lib/sync";
+import { DEFAULT_TRAINING_DAYS } from "@/lib/schedule";
 import { useWakeLock } from "@/lib/useWakeLock";
+import { ScheduleCard } from "./ScheduleCard";
 import { SignInGate } from "./SignInGate";
 import { PwaRegister } from "./PwaRegister";
 import { WorkoutView } from "./WorkoutView";
@@ -406,6 +408,11 @@ export function AppShell() {
   const handleSelectWeek = (week: WeekNumber) => {
     setActiveSessionId(null);
     persistSettings({ ...settings, selectedWeek: week });
+  };
+
+  const handleOpenWorkout = (week: WeekNumber, dayId: string) => {
+    setActiveSessionId(null);
+    persistSettings({ ...settings, selectedWeek: week, selectedDayId: dayId });
   };
 
   const handleSelectDay = (dayId: string) => {
@@ -809,6 +816,18 @@ export function AppShell() {
         {/* Main Content */}
         <div className="mt-4">
           {activeTab === "workout" && activeSession && (
+            <div className="space-y-4">
+            <ScheduleCard
+              program={activeProgram}
+              cycle={activeCycle}
+              sessions={sessions}
+              trainingDays={settings.trainingDays ?? DEFAULT_TRAINING_DAYS}
+              openWeek={activeSession.week}
+              openDayId={activeSession.cycleId === activeCycle.id ? activeSession.dayId : ""}
+              onOpenWorkout={handleOpenWorkout}
+              onChangeTrainingDays={(trainingDays) => persistSettings({ ...settings, trainingDays })}
+              onOpenPlan={() => setActiveTab("plan")}
+            />
             <WorkoutView
               program={activeProgram}
               cycle={activeCycle}
@@ -829,6 +848,7 @@ export function AppShell() {
               exercisePrefs={settings.exercisePrefs ?? {}}
               onChangePref={handleChangePref}
             />
+            </div>
           )}
 
           {activeTab === "plan" && (

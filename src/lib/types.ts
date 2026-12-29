@@ -168,6 +168,8 @@ export interface AppSettings {
   planSlots?: PlanBlockSlot[];
   /** Exercises permanently replaced, by program exercise id. */
   swaps?: Record<string, ExerciseSwap>;
+  /** Weekdays to train on, as Date.getDay() numbers. */
+  trainingDays?: number[];
   /** Notes and bar choice that stay with an exercise, by lowercase name. */
   exercisePrefs?: Record<string, ExercisePref>;
   /** Last one-off data migration applied (see MIGRATION_VERSION in db.ts). */
