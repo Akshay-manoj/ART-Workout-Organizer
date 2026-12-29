@@ -53,6 +53,8 @@ import {
   uid,
 } from "@/lib/utils";
 
+import { localDate } from "@/lib/body";
+import { moveSessionTo } from "@/lib/schedule";
 import { DEFAULT_CARDIO, planCardio } from "@/lib/cardio";
 import { CardioCard } from "./CardioCard";
 import { ExerciseTools } from "./ExerciseTools";
@@ -1085,6 +1087,27 @@ export function WorkoutView({
 
       {/* Session Notes & Finish Button */}
       <section className="rounded-2xl border border-[#202927] bg-[#101514] p-4">
+        <div className="mb-4 flex items-center justify-between gap-3">
+          <label
+            htmlFor="workout-date"
+            className="text-xs font-semibold uppercase tracking-wider text-[#7c8c86]"
+          >
+            Workout Date
+          </label>
+          <input
+            id="workout-date"
+            type="date"
+            value={localDate(new Date(activeSession.startedAt))}
+            max={localDate()}
+            onChange={(e) => {
+              const date = e.target.value;
+              // Ignore cleared, half-typed and future dates
+              if (date < "2020-01-01" || date > localDate()) return;
+              onUpdateSession(moveSessionTo(activeSession, date));
+            }}
+            className="rounded-xl border border-[#232f2c] bg-[#141a19] px-3 py-2 text-sm text-[#e8f0ed] outline-none [color-scheme:dark] focus:border-[#18b77a]"
+          />
+        </div>
         <label
           htmlFor="session-notes"
           className="mb-2 block text-xs font-semibold uppercase tracking-wider text-[#7c8c86]"

@@ -2,8 +2,8 @@ import { localDate } from "./body";
 import type { ProgramCycle, WeekNumber, WorkoutDay, WorkoutProgram, WorkoutSession } from "./types";
 import { calcDayPlannedSets } from "./utils";
 
-/** Monday to Saturday, as Date.getDay() numbers. */
-export const DEFAULT_TRAINING_DAYS = [1, 2, 3, 4, 5, 6];
+/** Monday to Friday, as Date.getDay() numbers. */
+export const DEFAULT_TRAINING_DAYS = [1, 2, 3, 4, 5];
 
 /** Usable training days from stored settings, falling back to the default. */
 export function cleanTrainingDays(value: unknown): number[] {
@@ -22,8 +22,8 @@ export interface ScheduleDay {
   date: string;
   /** 0 is Sunday. */
   weekday: number;
-  /** "due" is today's or an upcoming workout. */
-  status: "done" | "due" | "missed" | "rest";
+  /** "due" is today's or an upcoming workout; "unlogged" is a training day before the block began. */
+  status: "done" | "due" | "missed" | "unlogged" | "rest";
   /** The workout planned for a due day. */
   workout?: PlannedWorkout;
   /** What was logged on a done day. */
@@ -49,6 +49,34 @@ export function addDays(date: string, count: number): string {
   const d = toDate(date);
   d.setDate(d.getDate() + count);
   return localDate(d);
+}
+
+function shiftIso(iso: string, days: number): string {
+  const d = new Date(iso);
+  d.setDate(d.getDate() + days);
+  return d.toISOString();
+}
+
+const daysBetween = (from: string, to: string) =>
+  Math.round((toDate(to).getTime() - toDate(from).getTime()) / 86400000);
+
+/** Move a workout to the day it was really done, keeping its time and length. */
+export function moveSessionTo(session: WorkoutSession, date: string): WorkoutSession {
+  const days = daysBetween(localDate(new Date(session.startedAt)), date);
+  return {
+    ...session,
+    startedAt: shiftIso(session.startedAt, days),
+    completedAt: session.completedAt && shiftIso(session.completedAt, days),
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+/** Finish time for a workout: on its own day when it was logged for an earlier one. */
+export function finishTime(startedAt: string, now: Date): string {
+  const days = daysBetween(localDate(now), localDate(new Date(startedAt)));
+  const onItsDay = shiftIso(now.toISOString(), days);
+  // Before the start means it simply ran past midnight
+  return onItsDay >= startedAt ? onItsDay : now.toISOString();
 }
 
 function mondayOf(date: string): string {
@@ -127,7 +155,8 @@ export function buildSchedule(
       }
     }
     if (logged.length > 0) return { ...base, status: "done" };
-    if (!trainingDays.includes(weekday) || date < started) return { ...base, status: "rest" };
+    if (!trainingDays.includes(weekday)) return { ...base, status: "rest" };
+    if (date < started) return { ...base, status: "unlogged" };
     if (date < today) return { ...base, status: pick(date, doneOn) ? "missed" : "rest" };
     const workout = pick(date, planned);
     if (!workout) return { ...base, status: "rest" };

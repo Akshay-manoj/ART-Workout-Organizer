@@ -24,7 +24,7 @@ const DB_NAME = "art-workout-organiser-db";
 const DB_VERSION = 3;
 const LS_FALLBACK_KEY = "art-workout-organiser-fallback-v1";
 /** Bump when adding a one-off migration to migrateState(). */
-const MIGRATION_VERSION = 1;
+const MIGRATION_VERSION = 2;
 
 const STORES = {
   programs: "programs",
@@ -467,16 +467,23 @@ function migrateState(raw: HydratedState): {
   let sessionsChanged = false;
 
   // Gated so later edits to and deletions of built-in programs are respected
-  if ((settings.migrationVersion ?? 0) < MIGRATION_VERSION) {
+  const version = settings.migrationVersion ?? 0;
+  if (version < 1) {
     const migrated = migrateSplitPrograms(programs, settings);
     programs = migrated.programs;
     programsChanged = migrated.changed;
-    settings = { ...migrated.settings, migrationVersion: MIGRATION_VERSION };
+    settings = migrated.settings;
 
     const kept = sessions.filter((s) => !isUntouchedDraft(s));
     sessionsChanged = kept.length !== sessions.length;
     sessions = kept;
   }
+
+  // Version 1 stored its Monday-Saturday default; the default is now Monday-Friday
+  if (version < 2 && settings.trainingDays?.join() === "1,2,3,4,5,6") {
+    settings = { ...settings, trainingDays: undefined };
+  }
+  if (version < MIGRATION_VERSION) settings = { ...settings, migrationVersion: MIGRATION_VERSION };
 
   const { programs: current, refreshed: refreshedPrograms } = refreshStarterPrograms(programs);
   programs = current;

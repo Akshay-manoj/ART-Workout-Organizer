@@ -249,3 +249,15 @@ it("upgrades a device from the previous version without losing workouts", async 
   await phone.db.saveMeasurement(measurement);
   expect((await phone.db.loadAndSeedDatabase()).measurements).toEqual([measurement]);
 });
+
+it("moves the old Monday-Saturday default to weekdays once, then keeps the user's choice", async () => {
+  const phone = new Device();
+  phone.use();
+  await phone.open();
+  const { settings } = await phone.db.loadAndSeedDatabase();
+  const six = [1, 2, 3, 4, 5, 6];
+  await phone.db.saveSettings({ ...settings, trainingDays: six, migrationVersion: 1 });
+  expect((await phone.db.loadAndSeedDatabase()).settings.trainingDays).toEqual([1, 2, 3, 4, 5]);
+  await phone.db.saveSettings({ ...settings, trainingDays: six });
+  expect((await phone.db.loadAndSeedDatabase()).settings.trainingDays).toEqual(six);
+});

@@ -27,6 +27,7 @@ const LOOK = {
   done: { icon: Check, label: "Done", cell: "border-[#1f5c45] bg-[#123326] text-[#4ad29d]" },
   due: { icon: Dumbbell, label: "Due", cell: "border-[#2a3633] bg-[#161e1c] text-[#d8e3df]" },
   missed: { icon: X, label: "Missed", cell: "border-[#4d3d20] bg-[#1e180f] text-[#eab459]" },
+  unlogged: { icon: Minus, label: "Not logged", cell: "border-[#2a3633] bg-[#161e1c] text-[#8c9a95]" },
   rest: { icon: Minus, label: "Rest", cell: "border-[#1c2422] bg-[#0c1110] text-[#6f7e78]" },
 };
 
@@ -178,6 +179,12 @@ export function ScheduleCard({
           {days.some((d) => d.status === "missed") && (
             <p className="mt-1 text-[11px] text-[#9eb0aa]">
               Missed workouts move forward, so nothing gets skipped.
+            </p>
+          )}
+
+          {days.some((d) => d.status === "missed" || d.status === "unlogged") && (
+            <p className="mt-1 text-[11px] text-[#9eb0aa]">
+              Trained on one of those days? Open the workout and change its date above Session Notes.
             </p>
           )}
 

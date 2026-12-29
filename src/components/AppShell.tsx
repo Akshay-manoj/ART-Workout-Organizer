@@ -56,7 +56,8 @@ import {
   uid,
 } from "@/lib/utils";
 import { getSyncStatus, startSync, subscribeSyncStatus } from "@/lib/sync";
-import { DEFAULT_TRAINING_DAYS } from "@/lib/schedule";
+import { localDate } from "@/lib/body";
+import { DEFAULT_TRAINING_DAYS, finishTime } from "@/lib/schedule";
 import { useWakeLock } from "@/lib/useWakeLock";
 import { ScheduleCard } from "./ScheduleCard";
 import { SignInGate } from "./SignInGate";
@@ -423,8 +424,9 @@ export function AppShell() {
   const handleUpdateSession = useCallback(
     (next: WorkoutSession) => {
       const isNew = !sessions.some((s) => s.id === next.id);
-      // A draft's clock starts at the first edit, not when the day was opened
-      const session = isNew ? { ...next, startedAt: next.updatedAt } : next;
+      // A draft's clock starts at the first edit, unless it was dated to an earlier day
+      const isToday = localDate(new Date(next.startedAt)) === localDate(new Date(next.updatedAt));
+      const session = isNew && isToday ? { ...next, startedAt: next.updatedAt } : next;
       setSessions((prev) =>
         prev.some((s) => s.id === session.id)
           ? prev.map((s) => (s.id === session.id ? session : s))
@@ -442,7 +444,7 @@ export function AppShell() {
     const completedSession: WorkoutSession = {
       ...activeSession,
       status: "completed",
-      completedAt: now,
+      completedAt: finishTime(activeSession.startedAt, new Date(now)),
       updatedAt: now,
     };
     setSessions((prev) => prev.map((s) => (s.id === completedSession.id ? completedSession : s)));

@@ -215,3 +215,11 @@ it("summarises a finished block", () => {
   expect(screen.getByText("+10.0% on average")).toBeTruthy();
   expect(screen.getByText(`Training days: 2 of ${program.days.length * 4}`)).toBeTruthy();
 });
+
+it("dates a workout to an earlier day, but not the future", () => {
+  render(<Screen history={[]} />);
+  const input = screen.getByLabelText("Workout Date");
+  fireEvent.change(input, { target: { value: "2099-01-01" } });
+  fireEvent.change(input, { target: { value: "2026-01-05" } });
+  expect(new Date(current.startedAt).toDateString()).toBe(new Date(2026, 0, 5).toDateString());
+});

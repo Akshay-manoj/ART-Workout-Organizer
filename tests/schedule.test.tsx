@@ -2,11 +2,14 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ScheduleCard } from "@/components/ScheduleCard";
-import { addDays, buildSchedule, cleanTrainingDays, DEFAULT_TRAINING_DAYS } from "@/lib/schedule";
+import {
+  addDays, buildSchedule, cleanTrainingDays, DEFAULT_TRAINING_DAYS, finishTime, moveSessionTo,
+} from "@/lib/schedule";
 import type { WeekNumber, WorkoutSession } from "@/lib/types";
 import { cycleFor, finishedSession, programs } from "./helpers";
 
 const MONDAY = "2026-06-01";
+const MON_SAT = [1, 2, 3, 4, 5, 6];
 const at = (date: string, hour = 18) => new Date(`${date}T${String(hour).padStart(2, "0")}:00:00`).toISOString();
 const days = (count: number) => {
   const base = programs[0];
@@ -23,12 +26,12 @@ const cycle = { ...cycleFor(six), startDate: at(MONDAY, 6) };
 const log = (program: typeof six, week: WeekNumber, n: number, date: string): WorkoutSession => ({
   ...finishedSession(program, n - 1, week, 0), id: `${week}-${n}-${date}`, startedAt: at(date), completedAt: at(date, 19),
 });
-const plan = (program: typeof six, logs: WorkoutSession[], today: string, training = DEFAULT_TRAINING_DAYS) =>
+const plan = (program: typeof six, logs: WorkoutSession[], today: string, training = MON_SAT) =>
   buildSchedule(program, cycle, logs, training, today);
 /** The week in short: name for due, + done, ! missed, - rest. */
 const short = (s: ReturnType<typeof plan>) =>
   s.days.map((d) =>
-    d.status === "due" ? `${d.workout!.week}.${d.workout!.day.id}` : { done: "+", missed: "!", rest: "-" }[d.status]
+    d.status === "due" ? `${d.workout!.week}.${d.workout!.day.id}` : { done: "+", missed: "!", unlogged: "?", rest: "-" }[d.status]
   ).join(" ");
 
 describe("weekly schedule", () => {
@@ -76,7 +79,32 @@ describe("weekly schedule", () => {
   it("follows other training days and ignores days before the block began", () => {
     expect(short(plan(six, [], "2026-06-01", [1, 3, 5]))).toBe("1.d1 - 1.d2 - 1.d3 - -");
     const midweek = { ...cycle, startDate: at("2026-06-03") };
-    expect(short(buildSchedule(six, midweek, [], DEFAULT_TRAINING_DAYS, "2026-06-04"))).toBe("- - ! 1.d1 1.d2 1.d3 -");
+    expect(short(buildSchedule(six, midweek, [], MON_SAT, "2026-06-04"))).toBe("? ? ! 1.d1 1.d2 1.d3 -");
+  });
+
+  it("rests on Saturday and Sunday by default", () => {
+    expect(short(plan(five, [], MONDAY, DEFAULT_TRAINING_DAYS))).toBe("1.d1 1.d2 1.d3 1.d4 1.d5 - -");
+    // A sixth workout opens the next week
+    const logs = [1, 2, 3, 4, 5].map((n) => log(six, 1, n, addDays(MONDAY, n - 1)));
+    expect(short(plan(six, logs, "2026-06-08", DEFAULT_TRAINING_DAYS))).toBe("1.d6 2.d1 2.d2 2.d3 2.d4 - -");
+  });
+
+  it("counts a workout dated to before the block was opened", () => {
+    const tuesday = "2026-06-02";
+    const late = { ...cycle, startDate: at(tuesday) };
+    const build = (logs: WorkoutSession[]) =>
+      short(buildSchedule(five, late, logs, DEFAULT_TRAINING_DAYS, tuesday));
+    const push = log(five, 1, 1, tuesday);
+    expect(build([])).toBe("? 1.d1 1.d2 1.d3 1.d4 - -");
+    expect(build([moveSessionTo(push, MONDAY)])).toBe("+ 1.d2 1.d3 1.d4 1.d5 - -");
+  });
+
+  it("keeps the time and length of a moved workout", () => {
+    const moved = moveSessionTo(log(five, 1, 1, "2026-06-02"), MONDAY);
+    expect([moved.startedAt, moved.completedAt]).toEqual([at(MONDAY), at(MONDAY, 19)]);
+    expect(finishTime(at(MONDAY, 9), new Date(at("2026-06-02", 10)))).toBe(at(MONDAY, 10));
+    // Ran past midnight
+    expect(finishTime(at(MONDAY, 23), new Date(at("2026-06-02", 0)))).toBe(at("2026-06-02", 0));
   });
 
   it("knows when the block is finished", () => {
@@ -105,7 +133,7 @@ describe("schedule card", () => {
     cleanup();
     vi.useRealTimers();
   });
-  const show = (sessions: WorkoutSession[], trainingDays = DEFAULT_TRAINING_DAYS) => {
+  const show = (sessions: WorkoutSession[], trainingDays = MON_SAT) => {
     const open = vi.fn();
     const change = vi.fn();
     render(
