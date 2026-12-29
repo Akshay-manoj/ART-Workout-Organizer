@@ -60,11 +60,31 @@ export interface WorkoutGroup {
   exercises: ProgramExercise[];
 }
 
+export type CardioEffort = "easy" | "moderate" | "intervals";
+
+export interface CardioPlan {
+  type: string;
+  minutes: number;
+  effort: CardioEffort;
+  notes?: string;
+}
+
+export interface CardioLog {
+  type: string;
+  targetMinutes: number;
+  effort: CardioEffort;
+  notes?: string;
+  minutes: string;
+  completed: boolean;
+}
+
 export interface WorkoutDay {
   id: string;
   name: string;
   focus?: string;
   groups: WorkoutGroup[];
+  /** Done after lifting. Optional: it never holds a week back. */
+  cardio?: CardioPlan;
 }
 
 export interface WeekPhase {
@@ -132,6 +152,7 @@ export interface WorkoutSession {
   status: "in_progress" | "completed";
   notes?: string;
   exercises: SessionExerciseLog[];
+  cardio?: CardioLog;
 }
 
 /** Ignored once the program's own exercise is no longer `from`. */

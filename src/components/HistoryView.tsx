@@ -12,6 +12,7 @@ import {
 } from "lucide-react";
 import type { BackupPayload, ProgramCycle, Unit, WorkoutSession } from "@/lib/types";
 import { TECHNIQUE_META } from "@/lib/types";
+import { cardioMinutes, EFFORT_META } from "@/lib/cardio";
 import { isValidBackup } from "@/lib/validate";
 import {
   calcSessionSetStats,
@@ -219,6 +220,7 @@ export function HistoryView({
                       <span className="font-semibold text-[#4ad29d]">
                         {stats.completed}/{stats.total} sets · {vol.toLocaleString()} {unit}
                       </span>
+                      {cardioMinutes(s) > 0 && <span>{cardioMinutes(s)} min cardio</span>}
                     </div>
                   </div>
                   <div className="mt-1 text-[#7c8c86]">
@@ -262,6 +264,13 @@ export function HistoryView({
                         </div>
                       );
                     })}
+
+                    {s.cardio?.completed && (
+                      <p className="text-xs text-[#cbd6d2]">
+                        <strong className="text-[#4ad29d]">Cardio:</strong> {s.cardio.type},{" "}
+                        {s.cardio.minutes} min ({EFFORT_META[s.cardio.effort].label.toLowerCase()})
+                      </p>
+                    )}
 
                     {s.notes && (
                       <p className="rounded-lg border border-[#202927] bg-[#121716] px-2.5 py-2 text-[11px] italic text-[#9eb0aa]">

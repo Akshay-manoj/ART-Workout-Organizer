@@ -3,6 +3,8 @@
 import { useState } from "react";
 import { ArrowDown, ArrowUp, Plus, Trash2, X } from "lucide-react";
 import type {
+  CardioEffort,
+  CardioPlan,
   ProgramExercise,
   TechniqueType,
   WorkoutDay,
@@ -10,6 +12,7 @@ import type {
   WorkoutProgram,
 } from "@/lib/types";
 import { MUSCLE_GROUPS, TECHNIQUE_META } from "@/lib/types";
+import { CARDIO_TYPES, DEFAULT_CARDIO, EFFORT_META } from "@/lib/cardio";
 import { DEFAULT_WEEK_PHASES } from "@/lib/seed";
 import { uid } from "@/lib/utils";
 
@@ -27,6 +30,9 @@ const TECHNIQUES: TechniqueType[] = [
   "giant",
   "rest-pause",
 ];
+
+const cardioField =
+  "w-full min-w-0 rounded-lg border border-[#293532] bg-[#161e1c] px-2 py-2 text-xs text-[#e3ece8] outline-none focus:border-[#18b77a]";
 
 function createEmptyExercise(name = ""): ProgramExercise {
   return {
@@ -143,6 +149,12 @@ export function ProgramEditorModal({
   const updateDay = (idx: number, updater: (day: WorkoutDay) => WorkoutDay) => {
     setDays((prev) => prev.map((d, i) => (i === idx ? updater(d) : d)));
   };
+
+  /** The written instructions describe the old session, so they go when it changes. */
+  const changeCardio = (patch: Partial<CardioPlan>) =>
+    updateDay(activeDayIdx, (d) =>
+      d.cardio ? { ...d, cardio: { ...d.cardio, ...patch, notes: undefined } } : d
+    );
 
   const addDay = () => {
     const newDay: WorkoutDay = {
@@ -736,6 +748,69 @@ export function ProgramEditorModal({
                   );
                 })}
               </div>
+
+              {/* Cardio */}
+              {currentDay?.cardio ? (
+                <div className="rounded-xl border border-[#24302d] bg-[#121817] p-3">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-semibold text-[#e6eeeb]">
+                      Cardio after lifting
+                    </span>
+                    <button
+                      type="button"
+                      aria-label="Remove cardio"
+                      onClick={() => updateDay(activeDayIdx, (d) => ({ ...d, cardio: undefined }))}
+                      className="rounded-lg p-1.5 text-[#e0818b]"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                  <div className="mt-2 grid grid-cols-[1fr_64px_1fr] gap-1.5">
+                    <select
+                      aria-label="Cardio type"
+                      value={currentDay.cardio.type}
+                      onChange={(e) => changeCardio({ type: e.target.value })}
+                      className={cardioField}
+                    >
+                      {[...new Set([currentDay.cardio.type, ...CARDIO_TYPES])].map((t) => (
+                        <option key={t}>{t}</option>
+                      ))}
+                    </select>
+                    <NumberField
+                      key={currentDay.id}
+                      label="Cardio minutes"
+                      min={5}
+                      max={180}
+                      value={currentDay.cardio.minutes}
+                      onCommit={(minutes) => changeCardio({ minutes })}
+                      className={cardioField}
+                    />
+                    <select
+                      aria-label="Cardio effort"
+                      value={currentDay.cardio.effort}
+                      onChange={(e) => changeCardio({ effort: e.target.value as CardioEffort })}
+                      className={cardioField}
+                    >
+                      {(Object.keys(EFFORT_META) as CardioEffort[]).map((id) => (
+                        <option key={id} value={id}>
+                          {EFFORT_META[id].label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() =>
+                    updateDay(activeDayIdx, (d) => ({ ...d, cardio: { ...DEFAULT_CARDIO } }))
+                  }
+                  className="inline-flex items-center gap-1 rounded-lg border border-dashed border-[#30403b] px-2.5 py-1.5 text-xs font-medium text-[#4ad29d]"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  Cardio
+                </button>
+              )}
 
               {/* Quick Add Buttons */}
               <div className="flex flex-wrap gap-1.5 pt-1">

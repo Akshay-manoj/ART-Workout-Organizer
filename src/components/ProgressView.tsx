@@ -10,6 +10,7 @@ import type {
   WorkoutProgram,
   WorkoutSession,
 } from "@/lib/types";
+import { getCardioWeek } from "@/lib/cardio";
 import { getMuscleWeek } from "@/lib/progression";
 import { BlockSummaryCard } from "./BlockSummaryCard";
 import { BodyPanel } from "./BodyPanel";
@@ -170,6 +171,11 @@ export function ProgressView({
     [program, activeCycle.id, muscleWeek, sessions]
   );
 
+  const cardioWeek = useMemo(
+    () => getCardioWeek(program, activeCycle.id, muscleWeek, sessions),
+    [program, activeCycle.id, muscleWeek, sessions]
+  );
+
   const maxMuscleSets = Math.max(1, ...muscleBreakdown.map((m) => m.sets));
 
   return (
@@ -262,6 +268,14 @@ export function ProgressView({
             </div>
           ))}
         </div>
+        {(cardioWeek.planned > 0 || cardioWeek.done > 0) && (
+          <div className="mt-3 flex items-center justify-between border-t border-[#1e2724] pt-3 text-xs">
+            <span className="font-medium text-[#d1ddd8]">Cardio</span>
+            <span className="font-semibold tabular-nums text-[#4ad29d]">
+              {cardioWeek.done} of {cardioWeek.planned} min
+            </span>
+          </div>
+        )}
       </section>
 
       <BlockSummaryCard cycles={cycles} programs={programs} sessions={sessions} unit={unit} />

@@ -53,6 +53,8 @@ import {
   uid,
 } from "@/lib/utils";
 
+import { DEFAULT_CARDIO, planCardio } from "@/lib/cardio";
+import { CardioCard } from "./CardioCard";
 import { ExerciseTools } from "./ExerciseTools";
 
 interface WorkoutViewProps {
@@ -1069,6 +1071,18 @@ export function WorkoutView({
         })}
       </div>
 
+      <CardioCard
+        key={activeSession.id}
+        cardio={activeSession.cardio}
+        plan={
+          (!isPastBlock && planCardio(selectedDay, isEasyWeek(program, selectedWeek))) ||
+          DEFAULT_CARDIO
+        }
+        onChange={(cardio) =>
+          onUpdateSession({ ...activeSession, updatedAt: new Date().toISOString(), cardio })
+        }
+      />
+
       {/* Session Notes & Finish Button */}
       <section className="rounded-2xl border border-[#202927] bg-[#101514] p-4">
         <label
@@ -1229,6 +1243,17 @@ export function WorkoutView({
                 </p>
               </div>
             </div>
+            {activeSession.cardio && (
+              <p
+                className={`mt-3 text-xs ${
+                  activeSession.cardio.completed ? "text-[#4ad29d]" : "text-[#eab459]"
+                }`}
+              >
+                {activeSession.cardio.completed
+                  ? `Cardio done: ${activeSession.cardio.minutes} min ${activeSession.cardio.type}`
+                  : "Cardio isn't ticked off yet. You can still add it after saving."}
+              </p>
+            )}
             <div className="mt-5 flex gap-2">
               <button
                 type="button"

@@ -1,4 +1,5 @@
 import type {
+  CardioPlan,
   PlanBlockSlot,
   ProgramCycle,
   WeekPhase,
@@ -145,6 +146,57 @@ const PEAK_PHASES: WeekPhase[] = [
     guidance: "Final week of the 20-week plan! Beat your Block 1 baseline across every single lift.",
   },
 ];
+
+const walk = (minutes: number): CardioPlan => ({ type: "Incline Walk", minutes, effort: "easy" });
+const legDayBike: CardioPlan = {
+  type: "Stationary Bike",
+  minutes: 10,
+  effort: "easy",
+  notes: "Light spin only. Your legs have done their work today.",
+};
+const deadliftDayWalk: CardioPlan = {
+  type: "Outdoor Walk",
+  minutes: 10,
+  effort: "easy",
+  notes: "Flat and relaxed, to loosen up after deadlifts.",
+};
+const bikeIntervals: CardioPlan = {
+  type: "Stationary Bike",
+  minutes: 15,
+  effort: "intervals",
+  notes: "4 min easy, then 7 rounds of 20 s hard and 70 s easy, then ease off to finish.",
+};
+
+/**
+ * Cardio by training day. Kept low-impact and short so it doesn't cut into muscle gain:
+ * intervals once a week at most, and never on a leg day or the day before one.
+ */
+const DAY_CARDIO: Record<string, CardioPlan> = {
+  // Blocks 1 and 5
+  day_push: bikeIntervals,
+  day_pull: walk(20),
+  day_quads: legDayBike,
+  day_upper: walk(20),
+  day_hams_glutes: deadliftDayWalk,
+  // Block 2
+  vs_chest_tri: bikeIntervals,
+  vs_back_bi: walk(20),
+  vs_quads: legDayBike,
+  vs_shoulders_arms: walk(20),
+  vs_hams_glutes: deadliftDayWalk,
+  // Block 3: every upper day is followed by legs, so no intervals
+  ht_upper_a: walk(25),
+  ht_quads: legDayBike,
+  ht_upper_b: walk(25),
+  ht_hams_glutes: deadliftDayWalk,
+  // Block 4
+  ge_chest: bikeIntervals,
+  ge_back: walk(20),
+  ge_shoulders: { type: "Elliptical", minutes: 20, effort: "easy" },
+  ge_quads: legDayBike,
+  ge_arms: walk(20),
+  ge_hams_glutes: deadliftDayWalk,
+};
 
 export function createSeedPrograms(): WorkoutProgram[] {
   const now = new Date().toISOString();
@@ -2066,7 +2118,10 @@ export function createSeedPrograms(): WorkoutProgram[] {
     updatedAt: now,
   };
 
-  return [pplul, volumeSplit, heavyTension, goldenEra, peakBlock];
+  return [pplul, volumeSplit, heavyTension, goldenEra, peakBlock].map((p) => ({
+    ...p,
+    days: p.days.map((d) => ({ ...d, cardio: DAY_CARDIO[d.id] })),
+  }));
 }
 
 export function createDefaultPlanSlots(): PlanBlockSlot[] {

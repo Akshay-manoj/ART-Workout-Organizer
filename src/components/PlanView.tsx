@@ -22,6 +22,7 @@ import type {
   WorkoutSession,
 } from "@/lib/types";
 import { TECHNIQUE_META } from "@/lib/types";
+import { EFFORT_META } from "@/lib/cardio";
 import {
   calcDayPlannedSets,
   formatDateShort,
@@ -348,6 +349,12 @@ export function PlanView({
                       </span>
                     ))}
                   </div>
+                  {day.cardio && (
+                    <p className="mt-1.5 text-[11px] text-[#9eb0aa]">
+                      Cardio: {day.cardio.type}, {day.cardio.minutes} min (
+                      {EFFORT_META[day.cardio.effort].label.toLowerCase()})
+                    </p>
+                  )}
                 </div>
               );
             })}

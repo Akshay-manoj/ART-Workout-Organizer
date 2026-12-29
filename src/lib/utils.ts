@@ -13,6 +13,7 @@ import type {
   WorkoutProgram,
   WorkoutSession,
 } from "./types";
+import { createCardioLog, planCardio } from "./cardio";
 
 export function getCycleBlockNumber(cycle: ProgramCycle | undefined): BlockNumber {
   if (!cycle) return 1;
@@ -412,6 +413,8 @@ export function createSessionFromDay(
     }
   );
 
+  const cardio = planCardio(day, easyWeek);
+
   return {
     id: uid("sess"),
     cycleId: cycle.id,
@@ -426,6 +429,7 @@ export function createSessionFromDay(
     updatedAt: now,
     status: "in_progress",
     exercises,
+    cardio: cardio && createCardioLog(cardio),
   };
 }
 

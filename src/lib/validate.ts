@@ -13,6 +13,17 @@ const strings = (item: Rec, ...keys: string[]) =>
 const isTechnique = (v: unknown) =>
   typeof v === "string" && Object.hasOwn(TECHNIQUE_META, v);
 
+const isEffort = (v: unknown) => v === "easy" || v === "moderate" || v === "intervals";
+const isCardioPlan = (v: unknown) =>
+  v == null ||
+  (isRec(v) && strings(v, "type") && Number.isFinite(v.minutes) && isEffort(v.effort));
+const isCardioLog = (v: unknown) =>
+  v == null ||
+  (isRec(v) &&
+    strings(v, "type", "minutes") &&
+    Number.isFinite(v.targetMinutes) &&
+    isEffort(v.effort));
+
 const CHECKS: Record<SyncKind, (item: Rec) => boolean> = {
   programs: (p) =>
     strings(p, "id", "name", "createdAt", "updatedAt") &&
@@ -22,6 +33,7 @@ const CHECKS: Record<SyncKind, (item: Rec) => boolean> = {
       p.days,
       (d) =>
         strings(d, "id", "name") &&
+        isCardioPlan(d.cardio) &&
         listOf(
           d.groups,
           (g) =>
@@ -36,6 +48,7 @@ const CHECKS: Record<SyncKind, (item: Rec) => boolean> = {
   sessions: (s) =>
     strings(s, "id", "cycleId", "dayId", "startedAt", "updatedAt") &&
     typeof s.week === "number" &&
+    isCardioLog(s.cardio) &&
     listOf(
       s.exercises,
       (e) =>

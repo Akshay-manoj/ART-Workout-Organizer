@@ -60,7 +60,8 @@ export function ScheduleCard({
   let detail: string | null;
   if (now.status === "due" && now.workout) {
     title = `Today: ${now.workout.day.name}`;
-    detail = [weekLabel(now.workout), started ? "in progress" : now.workout.day.focus]
+    detail = [weekLabel(now.workout), started ? "in progress" : now.workout.day.focus,
+      !started && now.workout.day.cardio && `${now.workout.day.cardio.minutes} min cardio`]
       .filter(Boolean)
       .join(" · ");
   } else if (blockDone) {
