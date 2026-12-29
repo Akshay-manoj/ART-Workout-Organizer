@@ -1,12 +1,15 @@
 import type {
   BlockNumber,
+  ExerciseSwap,
   ProgramCycle,
+  ProgramExercise,
   SessionExerciseLog,
   SetEntry,
   Unit,
   WeekNumber,
   WeekPhase,
   WorkoutDay,
+  WorkoutGroup,
   WorkoutProgram,
   WorkoutSession,
 } from "./types";
@@ -302,18 +305,43 @@ export function buildSetsForExercise(
   return result;
 }
 
+export function isEasyWeek(program: WorkoutProgram, week: WeekNumber): boolean {
+  return program.weekPhases.find((p) => p.week === week)?.halfSets ?? false;
+}
+
+/** Working sets per exercise for a day, halved in easy weeks. */
+export function planDaySets(
+  day: WorkoutDay,
+  easyWeek: boolean
+): { group: WorkoutGroup; exercise: ProgramExercise; sets: number }[] {
+  // Halving odd set counts: round up for one group, down for the next, so the day averages half
+  let roundUp = true;
+  return day.groups.flatMap((group) => {
+    const halve = roundUp ? Math.ceil : Math.floor;
+    if (group.exercises.some((e) => e.sets > 1 && e.sets % 2 === 1)) roundUp = !roundUp;
+    return group.exercises.map((exercise) => ({
+      group,
+      exercise,
+      sets: Math.max(1, easyWeek ? halve(exercise.sets / 2) : exercise.sets),
+    }));
+  });
+}
+
 export function createSessionFromDay(
   program: WorkoutProgram,
   cycle: ProgramCycle,
   day: WorkoutDay,
   week: WeekNumber,
   previousSessions: WorkoutSession[],
-  unit: Unit
+  unit: Unit,
+  swaps: Record<string, ExerciseSwap> = {}
 ): WorkoutSession {
   const now = new Date().toISOString();
 
   // Build map of most recent completed sets per exercise name
   const lastByName = new Map<string, SetEntry[]>();
+  // Easy weeks have no drops, so drop weights can come from an earlier workout
+  const lastDropsByName = new Map<string, SetEntry[]>();
   const sortedPrev = [...previousSessions]
     .filter((s) => s.status === "completed")
     .sort((a, b) => (b.completedAt ?? b.startedAt).localeCompare(a.completedAt ?? a.startedAt));
@@ -321,55 +349,62 @@ export function createSessionFromDay(
   for (const s of sortedPrev) {
     for (const ex of s.exercises) {
       const key = ex.name.trim().toLowerCase();
+      const convert = (st: SetEntry) => ({
+        ...st,
+        weight: convertWeightText(st.weight, s.unit ?? unit, unit),
+      });
       if (!lastByName.has(key) && ex.sets.some((st) => st.completed)) {
-        lastByName.set(
-          key,
-          ex.sets.map((st) => ({
-            ...st,
-            weight: convertWeightText(st.weight, s.unit ?? unit, unit),
-          }))
-        );
+        lastByName.set(key, ex.sets.map(convert));
+      }
+      if (!lastDropsByName.has(key)) {
+        const drops = ex.sets.filter((st) => st.kind === "drop");
+        if (drops.some((st) => st.completed)) lastDropsByName.set(key, drops.map(convert));
       }
     }
   }
 
-  const easyWeek = program.weekPhases.find((p) => p.week === week)?.halfSets ?? false;
-  // Halving odd set counts: round up for one group, down for the next, so the day averages half
-  let roundUp = true;
-  const exercises: SessionExerciseLog[] = [];
-  for (const group of day.groups) {
-    const halve = roundUp ? Math.ceil : Math.floor;
-    if (group.exercises.some((e) => e.sets > 1 && e.sets % 2 === 1)) roundUp = !roundUp;
-    for (const ex of group.exercises) {
-      const prevSets = lastByName.get(ex.name.trim().toLowerCase());
-      exercises.push({
+  const easyWeek = isEasyWeek(program, week);
+  const exercises = planDaySets(day, easyWeek).map(
+    ({ group, exercise: ex, sets }): SessionExerciseLog => {
+      const swap = swaps[ex.id];
+      const name = swap?.from === ex.name && swap.to ? swap.to : ex.name;
+      const key = name.trim().toLowerCase();
+      const restSeconds =
+        group.technique === "superset" || group.technique === "giant"
+          ? group.restSeconds
+          : ex.restSeconds;
+      return {
         exerciseId: ex.id,
-        name: ex.name,
+        name,
+        swappedFrom: name === ex.name ? undefined : ex.name,
         muscleGroup: ex.muscleGroup,
         heavy: ex.heavy,
         technique: group.technique,
         groupId: group.id,
         groupTitle: group.title,
         repRange: ex.repRange,
-        restSeconds: group.technique === "superset" || group.technique === "giant" ? group.restSeconds : ex.restSeconds,
+        restSeconds,
         restPauseSeconds: group.restPauseSeconds ?? 15,
         notes: ex.notes,
         alternatives: ex.alternatives,
         sets: buildSetsForExercise(
           easyWeek ? "normal" : group.technique,
-          easyWeek ? Math.max(1, halve(ex.sets / 2)) : ex.sets,
+          sets,
           ex.repRange,
-          group.technique === "superset" || group.technique === "giant" ? group.restSeconds : ex.restSeconds,
+          restSeconds,
           {
             dropCount: ex.dropCount,
             restPauseSegments: ex.restPauseSegments,
             restPauseSeconds: group.restPauseSeconds ?? 15,
-            previousSets: prevSets,
+            previousSets: [
+              ...(lastByName.get(key) ?? []).filter((s) => s.kind !== "drop"),
+              ...(lastDropsByName.get(key) ?? []),
+            ],
           }
         ),
-      });
+      };
     }
-  }
+  );
 
   return {
     id: uid("sess"),
@@ -431,12 +466,22 @@ export function getCycleProgress(
   };
 }
 
+export interface PreviousPerformance {
+  date: string;
+  summary: string;
+  /** Rep range the sets were done for. */
+  repRange: string;
+  allWorkingDone: boolean;
+  /** Completed sets only. */
+  sets: SetEntry[];
+}
+
 export function getPreviousPerformanceForExercise(
   exerciseName: string,
   sessions: WorkoutSession[],
   unit: Unit,
   excludeSessionId?: string
-): { date: string; summary: string; bestWeight: number; sets: SetEntry[] } | null {
+): PreviousPerformance | null {
   const key = exerciseName.trim().toLowerCase();
   const candidates = sessions
     .filter((s) => s.status === "completed" && s.id !== excludeSessionId)
@@ -457,11 +502,11 @@ export function getPreviousPerformanceForExercise(
         .slice(0, 4)
         .map((st) => `${st.weight || "0"}×${st.reps || "0"}`)
         .join(", ");
-      const bestWeight = Math.max(0, ...done.map((st) => parseNum(st.weight)));
       return {
         date: s.completedAt ?? s.startedAt,
         summary,
-        bestWeight,
+        repRange: match.repRange,
+        allWorkingDone: match.sets.every((st) => st.kind !== "working" || st.completed),
         sets: done,
       };
     }

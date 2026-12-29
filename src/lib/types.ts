@@ -133,6 +133,12 @@ export interface WorkoutSession {
   exercises: SessionExerciseLog[];
 }
 
+/** Ignored once the program's own exercise is no longer `from`. */
+export interface ExerciseSwap {
+  from: string;
+  to: string;
+}
+
 export interface AppSettings {
   id: "settings";
   unit: Unit;
@@ -142,6 +148,8 @@ export interface AppSettings {
   soundEnabled: boolean;
   autoRestTimer: boolean;
   planSlots?: PlanBlockSlot[];
+  /** Exercises permanently replaced, by program exercise id. */
+  swaps?: Record<string, ExerciseSwap>;
   /** Last one-off data migration applied (see MIGRATION_VERSION in db.ts). */
   migrationVersion?: number;
 }

@@ -17,6 +17,7 @@ import {
   Zap,
 } from "lucide-react";
 import type {
+  ExerciseSwap,
   ProgramCycle,
   SessionExerciseLog,
   SetEntry,
@@ -28,6 +29,13 @@ import type {
 } from "@/lib/types";
 import { TECHNIQUE_META } from "@/lib/types";
 import {
+  beatsRecord,
+  bestE1RMBefore,
+  isBodyweightExercise,
+  setE1RM,
+  suggestLoad,
+} from "@/lib/progression";
+import {
   calcSessionSetStats,
   calcSessionVolume,
   formatDateShort,
@@ -36,6 +44,7 @@ import {
   getGlobalWeek,
   getPreviousPerformanceForExercise,
   getRirTarget,
+  isEasyWeek,
   parseNum,
   roundToIncrement,
   sanitizeDecimal,
@@ -57,7 +66,18 @@ interface WorkoutViewProps {
   onFinishSession: () => void;
   onStartFreshSession: () => void;
   onTriggerRest: (seconds: number, label: string, isRestPause: boolean) => void;
+  /** Use a replacement every time this exercise comes up, or null to go back to the program's. */
+  onRememberSwap: (exerciseId: string, swap: ExerciseSwap | null) => void;
+  onNewRecord: (message: string) => void;
 }
+
+/** What a set still needs from the user, shown under its row. */
+interface SetPrompt {
+  setId: string;
+  kind: "weight" | "reps" | "rir";
+}
+
+const RIR_CHOICES = ["0", "1", "2", "3+"];
 
 interface GroupedExerciseBlock {
   groupId: string;
@@ -81,6 +101,8 @@ export function WorkoutView({
   onFinishSession,
   onStartFreshSession,
   onTriggerRest,
+  onRememberSwap,
+  onNewRecord,
 }: WorkoutViewProps) {
   // Edit a log in the unit it was recorded in
   const unit = activeSession.unit ?? displayUnit;
@@ -89,6 +111,8 @@ export function WorkoutView({
 
   const [swapTarget, setSwapTarget] = useState<SessionExerciseLog | null>(null);
   const [customSwapName, setCustomSwapName] = useState("");
+  const [rememberSwap, setRememberSwap] = useState(true);
+  const [prompt, setPrompt] = useState<SetPrompt | null>(null);
   const [showFinishConfirm, setShowFinishConfirm] = useState(false);
 
   const weekPhase =
@@ -320,15 +344,73 @@ export function WorkoutView({
     });
   };
 
+  /** Load a suggested weight into the sets still to do. Reps are cleared: they'll differ. */
+  const applyWeight = (ex: SessionExerciseLog, weight: string) => {
+    onUpdateSession({
+      ...activeSession,
+      updatedAt: new Date().toISOString(),
+      exercises: activeSession.exercises.map((e) =>
+        e.exerciseId !== ex.exerciseId
+          ? e
+          : {
+              ...e,
+              sets: e.sets.map((s) =>
+                s.completed || s.kind === "drop" ? s : { ...s, weight, reps: "" }
+              ),
+            }
+      ),
+    });
+  };
+
+  const askFor = (setId: string, kind: "weight" | "reps") => {
+    setPrompt({ setId, kind });
+    document.getElementById(`${kind}-${setId}`)?.focus();
+  };
+
+  const toggleSetDone = (
+    ex: SessionExerciseLog,
+    s: SetEntry,
+    block: GroupedExerciseBlock,
+    weight: string,
+    recordToBeat: number
+  ) => {
+    if (s.completed) {
+      setPrompt(null);
+      updateExerciseSet(ex.exerciseId, s.id, { completed: false, completedAt: undefined });
+      return;
+    }
+    if (!weight.trim() && !isBodyweightExercise(ex.name)) return askFor(s.id, "weight");
+    if (parseNum(s.reps) === 0) return askFor(s.id, "reps");
+
+    setPrompt(s.kind === "working" && !s.rir ? { setId: s.id, kind: "rir" } : null);
+    const e1rm = setE1RM({ ...s, weight }, unit, unit);
+    if (beatsRecord(e1rm, recordToBeat)) {
+      onNewRecord(`New record! ${ex.name}: ${weight} ${unit} × ${s.reps}`);
+    }
+    updateExerciseSet(
+      ex.exerciseId,
+      s.id,
+      { completed: true, completedAt: new Date().toISOString(), weight },
+      { startTimerOnComplete: true, block }
+    );
+  };
+
   const handleConfirmSwap = (newName: string) => {
     const trimmed = newName.trim();
     if (!swapTarget || !trimmed) return;
+    const original = swapTarget.swappedFrom ?? swapTarget.name;
+    if (rememberSwap) {
+      onRememberSwap(
+        swapTarget.exerciseId,
+        trimmed === original ? null : { from: original, to: trimmed }
+      );
+    }
     const prev = getPreviousPerformanceForExercise(trimmed, allSessions, unit, activeSession.id);
     const nextExercises = activeSession.exercises.map((ex) => {
       if (ex.exerciseId !== swapTarget.exerciseId) return ex;
       return {
         ...ex,
-        swappedFrom: ex.swappedFrom ?? ex.name,
+        swappedFrom: trimmed === original ? undefined : original,
         name: trimmed,
         // The old exercise's loads don't carry over to a different movement
         sets: ex.sets.map((s) => {
@@ -356,6 +438,31 @@ export function WorkoutView({
     const firstWorkingWeight = ex.sets.find((s) => s.kind === "working")?.weight ?? "";
     const meta = TECHNIQUE_META[ex.technique];
     const isGrouped = block.technique === "superset" || block.technique === "giant";
+
+    const suggestion =
+      activeSession.status === "completed"
+        ? null
+        : suggestLoad(prev, ex.repRange, unit, isEasyWeek(program, selectedWeek));
+    const canApply =
+      !!suggestion?.weight &&
+      ex.sets.some(
+        (s) =>
+          s.kind === "working" &&
+          !s.completed &&
+          parseNum(s.weight) !== parseNum(suggestion.weight)
+      );
+
+    // The set holding a new record, if this workout has one
+    const priorBest = bestE1RMBefore(ex.name, allSessions, activeSession, unit);
+    let recordToBeat = priorBest;
+    let recordSetId: string | null = null;
+    for (const s of ex.sets) {
+      const e1rm = s.completed ? setE1RM(s, unit, unit) : 0;
+      if (beatsRecord(e1rm, recordToBeat)) {
+        recordToBeat = e1rm;
+        recordSetId = s.id;
+      }
+    }
 
     return (
       <div
@@ -401,6 +508,7 @@ export function WorkoutView({
             onClick={() => {
               setSwapTarget(ex);
               setCustomSwapName("");
+              setRememberSwap(activeSession.status !== "completed");
             }}
             className="flex shrink-0 items-center gap-1.5 rounded-lg border border-[#2a3633] bg-[#161e1c] px-2.5 py-1.5 text-xs font-medium text-[#d1ddd8] transition hover:border-[#3b4d48] hover:text-white active:scale-95"
           >
@@ -431,6 +539,27 @@ export function WorkoutView({
               Prev ({formatDateShort(prev.date)}): {prev.summary} {unit}
             </p>
           )}
+          {suggestion && (
+            <div className="mt-1.5 flex items-center justify-between gap-2 border-t border-[#1c2422] pt-1.5">
+              <p className="text-[11px] leading-relaxed text-[#a3b3ad]">
+                {suggestion.weight && (
+                  <span className="font-semibold text-[#e6eeeb]">
+                    {suggestion.action === "hold" ? "Stay at" : "Try"} {suggestion.weight} {unit}.{" "}
+                  </span>
+                )}
+                {suggestion.reason}
+              </p>
+              {canApply && (
+                <button
+                  type="button"
+                  onClick={() => applyWeight(ex, suggestion.weight)}
+                  className="shrink-0 rounded-lg border border-[#1d4e3c] bg-[#102920] px-2.5 py-1.5 text-[11px] font-semibold text-[#4ad29d] active:scale-95"
+                >
+                  Use {suggestion.weight} {unit}
+                </button>
+              )}
+            </div>
+          )}
           {ex.technique === "straight" && firstWorkingWeight && ex.sets.length > 1 && (
             <button
               type="button"
@@ -457,14 +586,15 @@ export function WorkoutView({
             {ex.sets.map((s) => {
               const isDrop = s.kind === "drop";
               const isRP = s.kind === "rest-pause";
-              const weightNum = parseNum(s.weight);
               const prevSetIdx = ex.sets.indexOf(s) - 1;
               const prevWeight =
                 isDrop && prevSetIdx >= 0 ? parseNum(ex.sets[prevSetIdx].weight) : 0;
 
+              const ask = prompt?.setId === s.id ? prompt.kind : null;
+
               return (
+                <div key={s.id}>
                 <div
-                  key={s.id}
                   className={`grid grid-cols-[34px_1fr_0.82fr_0.66fr_42px] items-center gap-2 rounded-xl transition ${
                     isDrop
                       ? "border-l-2 border-[#eab459]/70 bg-[#18150f]/60 pl-1"
@@ -488,6 +618,13 @@ export function WorkoutView({
                     >
                       {s.label}
                     </span>
+                    {s.id === recordSetId && (
+                      <Trophy
+                        className="h-3 w-3 text-[#eab459]"
+                        role="img"
+                        aria-label="New record"
+                      />
+                    )}
                     {isRP && (
                       <span className="text-[9px] text-[#c7727b]">
                         {ex.restPauseSeconds ?? 15}s
@@ -510,15 +647,17 @@ export function WorkoutView({
 
                   {/* Weight Input */}
                   <input
+                    id={`weight-${s.id}`}
                     type="text"
                     inputMode="decimal"
                     value={s.weight}
                     placeholder={isDrop && prevWeight > 0 ? roundToIncrement(prevWeight * 0.8, unit) : "0"}
-                    onChange={(e) =>
+                    onChange={(e) => {
+                      if (ask === "weight") setPrompt(null);
                       updateExerciseSet(ex.exerciseId, s.id, {
                         weight: sanitizeDecimal(e.target.value),
-                      })
-                    }
+                      });
+                    }}
                     className={`h-[42px] w-full rounded-xl border px-2.5 text-sm font-semibold text-[#f2f6f5] outline-none transition placeholder:text-[#4e5b56] focus:border-[#18b77a] ${
                       s.completed
                         ? "border-[#2a3f37] bg-[#131c19]"
@@ -529,15 +668,26 @@ export function WorkoutView({
 
                   {/* Reps Input */}
                   <input
+                    id={`reps-${s.id}`}
                     type="text"
                     inputMode="numeric"
                     value={s.reps}
                     placeholder={s.targetReps === "AMRAP" ? "Max" : ex.repRange}
-                    onChange={(e) =>
+                    onChange={(e) => {
+                      if (ask === "reps") setPrompt(null);
                       updateExerciseSet(ex.exerciseId, s.id, {
                         reps: e.target.value.replace(/[^0-9]/g, ""),
-                      })
-                    }
+                      });
+                    }}
+                    onBlur={() => {
+                      // A finished set whose reps were cleared no longer counts
+                      if (!s.completed || parseNum(s.reps) > 0) return;
+                      setPrompt({ setId: s.id, kind: "reps" });
+                      updateExerciseSet(ex.exerciseId, s.id, {
+                        completed: false,
+                        completedAt: undefined,
+                      });
+                    }}
                     className={`h-[42px] w-full rounded-xl border px-2.5 text-sm font-semibold text-[#f2f6f5] outline-none transition placeholder:text-[#4e5b56] focus:border-[#18b77a] ${
                       s.completed
                         ? "border-[#2a3f37] bg-[#131c19]"
@@ -546,43 +696,41 @@ export function WorkoutView({
                     aria-label={`${ex.name} set ${s.label} reps`}
                   />
 
-                  {/* RIR Input */}
-                  <input
-                    type="text"
-                    inputMode="decimal"
-                    value={s.rir}
-                    placeholder="RIR"
-                    onChange={(e) =>
-                      updateExerciseSet(ex.exerciseId, s.id, {
-                        rir: sanitizeDecimal(e.target.value).slice(0, 3),
-                      })
+                  {/* RIR: opens the choices under the row */}
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setPrompt(ask === "rir" ? null : { setId: s.id, kind: "rir" })
                     }
-                    className={`h-[42px] w-full rounded-xl border px-1 text-center text-xs font-medium text-[#d8e3df] outline-none transition placeholder:text-[#55635e] focus:border-[#18b77a] ${
-                      s.completed
+                    aria-expanded={ask === "rir"}
+                    className={`h-[42px] w-full rounded-xl border px-1 text-center text-xs font-medium outline-none transition focus-visible:border-[#18b77a] ${
+                      s.rir ? "text-[#d8e3df]" : "text-[#55635e]"
+                    } ${
+                      ask === "rir"
+                        ? "border-[#18b77a] bg-[#141b19]"
+                        : s.completed
                         ? "border-[#2a3f37] bg-[#131c19]"
                         : "border-[#242f2c] bg-[#141b19]"
                     }`}
-                    aria-label={`${ex.name} set ${s.label} RIR`}
-                  />
+                    aria-label={`${ex.name} set ${s.label} reps in reserve: ${s.rir || "not set"}`}
+                  >
+                    {s.rir || "RIR"}
+                  </button>
 
                   {/* Done Button */}
                   <button
                     type="button"
                     onClick={() =>
-                      updateExerciseSet(
-                        ex.exerciseId,
-                        s.id,
-                        {
-                          completed: !s.completed,
-                          completedAt: !s.completed ? new Date().toISOString() : undefined,
-                          weight:
-                            !s.completed && !s.weight && isDrop && prevWeight > 0
-                              ? roundToIncrement(prevWeight * 0.8, unit)
-                              : !s.completed && !s.weight && weightNum === 0 && isRP && firstWorkingWeight
-                              ? firstWorkingWeight
-                              : s.weight,
-                        },
-                        { startTimerOnComplete: !s.completed, block }
+                      toggleSetDone(
+                        ex,
+                        s,
+                        block,
+                        !s.weight && isDrop && prevWeight > 0
+                          ? roundToIncrement(prevWeight * 0.8, unit)
+                          : !s.weight && isRP
+                          ? firstWorkingWeight
+                          : s.weight,
+                        recordToBeat
                       )
                     }
                     aria-label={`Mark set ${s.label} ${s.completed ? "incomplete" : "complete"}`}
@@ -594,6 +742,41 @@ export function WorkoutView({
                   >
                     <Check className="h-4.5 w-4.5 stroke-[2.75]" />
                   </button>
+                </div>
+                {(ask === "weight" || ask === "reps") && (
+                  <p role="alert" className="mt-1 pl-11 text-[11px] font-medium text-[#eab459]">
+                    {ask === "reps"
+                      ? "Enter your reps to finish this set."
+                      : "Enter the weight, or 0 for bodyweight."}
+                  </p>
+                )}
+                {ask === "rir" && (
+                  <div className="mt-1.5 flex items-center gap-1.5 rounded-xl border border-[#212b28] bg-[#0c1110] p-1.5">
+                    <span className="flex-1 pl-1.5 text-[11px] leading-tight text-[#a3b3ad]">
+                      How many more reps could you have done?
+                    </span>
+                    {RIR_CHOICES.map((choice) => (
+                      <button
+                        key={choice}
+                        type="button"
+                        aria-pressed={s.rir === choice}
+                        onClick={() => {
+                          setPrompt(null);
+                          updateExerciseSet(ex.exerciseId, s.id, {
+                            rir: s.rir === choice ? "" : choice,
+                          });
+                        }}
+                        className={`h-10 w-10 shrink-0 rounded-lg border text-sm font-semibold active:scale-95 ${
+                          s.rir === choice
+                            ? "border-[#1ed08b] bg-[#18b77a] text-[#051a11]"
+                            : "border-[#2b3734] bg-[#161e1c] text-[#d8e3df]"
+                        }`}
+                      >
+                        {choice}
+                      </button>
+                    ))}
+                  </div>
+                )}
                 </div>
               );
             })}
@@ -898,7 +1081,7 @@ export function WorkoutView({
               <div>
                 <h3 className="text-base font-bold text-[#f2f6f5]">Swap Exercise</h3>
                 <p className="text-xs text-[#8c9a95]">
-                  Replace <span className="text-[#dce8e3]">{swapTarget.name}</span> for this session
+                  Replace <span className="text-[#dce8e3]">{swapTarget.name}</span>
                 </p>
               </div>
               <button
@@ -911,13 +1094,34 @@ export function WorkoutView({
               </button>
             </div>
 
+            <label className="mt-3 flex items-center gap-2.5 text-xs text-[#d1ddd8]">
+              <input
+                type="checkbox"
+                checked={rememberSwap}
+                onChange={(e) => setRememberSwap(e.target.checked)}
+                className="h-4 w-4 accent-[#18b77a]"
+              />
+              Do this every week, not just today
+            </label>
+
+            {swapTarget.swappedFrom && (
+              <button
+                type="button"
+                onClick={() => handleConfirmSwap(swapTarget.swappedFrom ?? "")}
+                className="mt-3 flex w-full items-center justify-between rounded-xl border border-[#1d4e3c] bg-[#102920] px-3.5 py-2.5 text-left text-sm font-medium text-[#6ee7b7]"
+              >
+                <span>Back to {swapTarget.swappedFrom}</span>
+                <RotateCcw className="h-3.5 w-3.5" />
+              </button>
+            )}
+
             {swapTarget.alternatives && swapTarget.alternatives.length > 0 && (
               <div className="mt-4">
                 <p className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-[#6f7e78]">
                   Suggested Alternatives
                 </p>
                 <div className="space-y-1.5">
-                  {swapTarget.alternatives.map((alt) => (
+                  {swapTarget.alternatives.filter((alt) => alt !== swapTarget.name).map((alt) => (
                     <button
                       key={alt}
                       type="button"

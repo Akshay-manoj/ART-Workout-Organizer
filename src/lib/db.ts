@@ -400,6 +400,7 @@ function normalizeState(raw: HydratedState): HydratedState {
       Array.isArray(raw.settings?.planSlots) && raw.settings.planSlots.length === 5
         ? raw.settings.planSlots
         : createDefaultPlanSlots(),
+    swaps: raw.settings?.swaps,
     migrationVersion: raw.settings?.migrationVersion,
   };
 
@@ -709,6 +710,7 @@ function sharedSettings(s: AppSettings): string {
     s.soundEnabled,
     s.autoRestTimer,
     s.planSlots,
+    s.swaps,
     s.migrationVersion,
   ]);
 }

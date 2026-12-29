@@ -13,6 +13,8 @@ import {
   Dumbbell,
   History as HistoryIcon,
   PlayCircle,
+  Timer,
+  TimerOff,
   TrendingUp,
 } from "lucide-react";
 import type {
@@ -20,6 +22,7 @@ import type {
   AppTab,
   BackupPayload,
   BlockNumber,
+  ExerciseSwap,
   ProgramCycle,
   WeekNumber,
   WorkoutProgram,
@@ -49,6 +52,7 @@ import {
   uid,
 } from "@/lib/utils";
 import { getSyncStatus, startSync, subscribeSyncStatus } from "@/lib/sync";
+import { useWakeLock } from "@/lib/useWakeLock";
 import { SignInGate } from "./SignInGate";
 import { PwaRegister } from "./PwaRegister";
 import { WorkoutView } from "./WorkoutView";
@@ -311,10 +315,17 @@ export function AppShell() {
       selectedDay,
       settings.selectedWeek,
       sessions,
-      settings.unit
+      settings.unit,
+      settings.swaps
     );
-  }, [loggedSession, activeProgram, activeCycle, selectedDay, settings.selectedWeek, settings.unit, sessions]);
+  }, [loggedSession, activeProgram, activeCycle, selectedDay, settings.selectedWeek, settings.unit, settings.swaps, sessions]);
   const activeSession = loggedSession ?? draftSession;
+
+  useWakeLock(
+    signedIn && activeTab === "workout" && loggedSession?.status === "in_progress"
+      ? loggedSession.updatedAt
+      : null
+  );
 
   const persistSettings = useCallback((next: AppSettings) => {
     setSettings(next);
@@ -332,6 +343,25 @@ export function AppShell() {
     setSessions((prev) => prev.map((s) => converted.get(s.id) ?? s));
     converted.forEach((s) => queueSessionSave(s));
     persistSettings({ ...settings, unit });
+  };
+
+  const handleToggleRestTimer = () => {
+    const autoRestTimer = !settings.autoRestTimer;
+    if (!autoRestTimer) setTimer(null);
+    persistSettings({ ...settings, autoRestTimer });
+    showToast(autoRestTimer ? "Automatic rest timer on" : "Automatic rest timer off");
+  };
+
+  const handleRememberSwap = (exerciseId: string, swap: ExerciseSwap | null) => {
+    const swaps = { ...settings.swaps };
+    if (swap) swaps[exerciseId] = swap;
+    else delete swaps[exerciseId];
+    persistSettings({ ...settings, swaps });
+  };
+
+  const handleNewRecord = (message: string) => {
+    triggerHaptic([60, 40, 60, 40, 120]);
+    showToast(message);
   };
 
   const handleSelectWeek = (week: WeekNumber) => {
@@ -392,13 +422,14 @@ export function AppShell() {
       selectedDay,
       settings.selectedWeek,
       sessions,
-      settings.unit
+      settings.unit,
+      settings.swaps
     );
     // Persisted on first edit, like any other draft
     setSessions((prev) => [fresh, ...prev]);
     setActiveSessionId(fresh.id);
     showToast(`Started fresh ${selectedDay.name} log`);
-  }, [activeProgram, activeCycle, selectedDay, settings.selectedWeek, settings.unit, sessions, showToast]);
+  }, [activeProgram, activeCycle, selectedDay, settings.selectedWeek, settings.unit, settings.swaps, sessions, showToast]);
 
   const handleTriggerRest = useCallback(
     (seconds: number, label: string, isRestPause: boolean) => {
@@ -682,6 +713,21 @@ export function AppShell() {
 
             <button
               type="button"
+              onClick={handleToggleRestTimer}
+              aria-label="Automatic rest timer"
+              aria-pressed={settings.autoRestTimer}
+              className={`shrink-0 rounded-xl border border-[#283430] bg-[#151c1a] p-1.5 transition active:scale-95 ${
+                settings.autoRestTimer ? "text-[#4ad29d]" : "text-[#6f7e78]"
+              }`}
+            >
+              {settings.autoRestTimer ? (
+                <Timer className="h-4.5 w-4.5" />
+              ) : (
+                <TimerOff className="h-4.5 w-4.5" />
+              )}
+            </button>
+            <button
+              type="button"
               onClick={handleToggleUnit}
               aria-label="Toggle weight unit"
               className="shrink-0 rounded-xl border border-[#283430] bg-[#151c1a] px-3 py-1.5 text-xs font-bold text-[#dbe6e2] transition hover:border-[#18b77a] hover:text-[#4ad29d] active:scale-95"
@@ -738,6 +784,8 @@ export function AppShell() {
               onFinishSession={handleFinishSession}
               onStartFreshSession={handleStartFreshSession}
               onTriggerRest={handleTriggerRest}
+              onRememberSwap={handleRememberSwap}
+              onNewRecord={handleNewRecord}
             />
           )}
 
@@ -762,6 +810,8 @@ export function AppShell() {
               sessions={sessions}
               cycles={cycles}
               activeCycle={activeCycle}
+              program={activeProgram}
+              currentWeek={settings.selectedWeek}
               unit={settings.unit}
             />
           )}

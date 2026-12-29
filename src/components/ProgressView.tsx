@@ -2,7 +2,14 @@
 
 import { useMemo, useState } from "react";
 import { Activity, Award, Flame, TrendingUp } from "lucide-react";
-import type { ProgramCycle, Unit, WeekNumber, WorkoutSession } from "@/lib/types";
+import type {
+  ProgramCycle,
+  Unit,
+  WeekNumber,
+  WorkoutProgram,
+  WorkoutSession,
+} from "@/lib/types";
+import { getMuscleWeek } from "@/lib/progression";
 import {
   calcSessionVolume,
   convertWeightText,
@@ -15,6 +22,8 @@ interface ProgressViewProps {
   sessions: WorkoutSession[];
   cycles: ProgramCycle[];
   activeCycle: ProgramCycle;
+  program: WorkoutProgram;
+  currentWeek: WeekNumber;
   unit: Unit;
 }
 
@@ -30,6 +39,8 @@ export function ProgressView({
   sessions,
   cycles,
   activeCycle,
+  program,
+  currentWeek,
   unit,
 }: ProgressViewProps) {
   const completed = useMemo(
@@ -140,6 +151,12 @@ export function ProgressView({
       .sort((a, b) => b.sets - a.sets)
       .slice(0, 7);
   }, [completed]);
+
+  const [muscleWeek, setMuscleWeek] = useState<WeekNumber>(currentWeek);
+  const muscleRows = useMemo(
+    () => getMuscleWeek(program, activeCycle.id, muscleWeek, sessions),
+    [program, activeCycle.id, muscleWeek, sessions]
+  );
 
   const maxMuscleSets = Math.max(1, ...muscleBreakdown.map((m) => m.sets));
 
@@ -282,6 +299,53 @@ export function ProgressView({
         </div>
       </div>
 
+      {/* Weekly sets per muscle against the plan */}
+      <section className="rounded-2xl border border-[#202927] bg-[#101514] p-4">
+        <div className="flex items-center justify-between gap-2">
+          <h3 className="text-sm font-bold text-[#f2f6f5]">Weekly Sets vs Plan</h3>
+          <div className="flex gap-1">
+            {([1, 2, 3, 4] as WeekNumber[]).map((w) => (
+              <button
+                key={w}
+                type="button"
+                aria-pressed={w === muscleWeek}
+                onClick={() => setMuscleWeek(w)}
+                className={`rounded-lg border px-2.5 py-1.5 text-[11px] font-semibold ${
+                  w === muscleWeek
+                    ? "border-[#18b77a] bg-[#0f2920] text-[#45d99f]"
+                    : "border-[#25302d] bg-[#151c1a] text-[#a5b4ae]"
+                }`}
+              >
+                W{w}
+              </button>
+            ))}
+          </div>
+        </div>
+        <p className="mt-1 text-[11px] text-[#7c8c86]">
+          Working sets only. Drops and rest-pause bursts aren&apos;t counted.
+        </p>
+        <div className="mt-3 space-y-2.5">
+          {muscleRows.map((row) => (
+            <div key={row.muscle}>
+              <div className="mb-1 flex items-center justify-between text-xs">
+                <span className="font-medium text-[#d1ddd8]">{row.muscle}</span>
+                <span className="font-semibold tabular-nums text-[#4ad29d]">
+                  {row.done} / {row.planned}
+                </span>
+              </div>
+              <div className="h-2 overflow-hidden rounded-full bg-[#192220]">
+                <div
+                  className="h-full rounded-full bg-[#18b77a]"
+                  style={{
+                    width: `${Math.min(100, (row.done / Math.max(1, row.planned)) * 100)}%`,
+                  }}
+                />
+              </div>
+            </div>
+          ))}
+        </div>
+      </section>
+
       {/* Exercise Progression Chart */}
       <section className="rounded-2xl border border-[#202927] bg-[#101514] p-4">
         <div className="flex items-center justify-between gap-2">
@@ -360,7 +424,7 @@ export function ProgressView({
       {/* Muscle Group Breakdown */}
       {muscleBreakdown.length > 0 && (
         <section className="rounded-2xl border border-[#202927] bg-[#101514] p-4">
-          <h3 className="text-sm font-bold text-[#f2f6f5]">Completed Sets by Muscle</h3>
+          <h3 className="text-sm font-bold text-[#f2f6f5]">All-Time Sets by Muscle</h3>
           <div className="mt-3 space-y-2.5">
             {muscleBreakdown.map((row) => (
               <div key={row.muscle}>
