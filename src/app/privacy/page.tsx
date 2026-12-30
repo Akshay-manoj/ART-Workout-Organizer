@@ -8,7 +8,7 @@ export default function PrivacyPage() {
       <h1 className="text-2xl font-bold text-white">Privacy and workout data</h1>
       <p>Neon Auth manages the email address and credentials you use to sign in.</p>
       <p>
-        The app stores training plans, workout history, settings, and any body measurements you
+        The app stores training plans, workout history, gym expenses, settings, and any body measurements you
         enter on your device. When sync is available, those records are also stored in Neon
         and associated with your account so you can use them across devices.
       </p>

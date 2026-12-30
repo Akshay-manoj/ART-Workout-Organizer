@@ -57,6 +57,11 @@ const CHECKS: Record<SyncKind, (item: Rec) => boolean> = {
         listOf(e.sets, (st) => strings(st, "id", "weight", "reps"))
     ),
   settings: (s) => s.id === "settings",
+  expenses: (e) =>
+    strings(e, "id", "date", "category", "currency", "note", "updatedAt") &&
+    /^[A-Z]{3}$/.test(String(e.currency)) &&
+    /^\d{4}-\d{2}-\d{2}$/.test(String(e.date)) &&
+    typeof e.cents === "number" && Number.isSafeInteger(e.cents) && e.cents > 0,
   measurements: (m) =>
     strings(m, "id", "date", "updatedAt") &&
     (m.unit === "kg" || m.unit === "lb") &&
@@ -77,6 +82,7 @@ export function isValidBackup(value: unknown): value is BackupPayload {
     value.programs.length > 0 &&
     listOf(value.cycles, CHECKS.cycles) &&
     listOf(value.sessions, CHECKS.sessions) &&
+    (value.expenses === undefined || listOf(value.expenses, CHECKS.expenses)) &&
     (value.measurements === undefined || listOf(value.measurements, CHECKS.measurements)) &&
     (value.settings == null || isRec(value.settings))
   );

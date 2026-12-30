@@ -10,6 +10,7 @@ import {
 } from "react";
 import {
   Calendar,
+  Wallet,
   Dumbbell,
   History as HistoryIcon,
   PlayCircle,
@@ -25,6 +26,7 @@ import type {
   ExercisePref,
   ExerciseSwap,
   Measurement,
+  Expense,
   ProgramCycle,
   WeekNumber,
   WorkoutProgram,
@@ -38,10 +40,12 @@ import {
   importDatabase,
   loadAndSeedDatabase,
   removeMeasurement,
+  removeExpense,
   removeProgram,
   removeSession,
   saveCycle,
   saveMeasurement,
+  saveExpense,
   saveProgram,
   saveSession,
   saveSettings,
@@ -62,6 +66,7 @@ import { downloadBackup } from "@/lib/download-backup";
 import { localDate } from "@/lib/body";
 import { DEFAULT_TRAINING_DAYS, finishTime } from "@/lib/schedule";
 import { useWakeLock } from "@/lib/useWakeLock";
+import { Expenses } from "./Expenses";
 import { ScheduleCard } from "./ScheduleCard";
 import { SignInGate } from "./SignInGate";
 import { PwaRegister } from "./PwaRegister";
@@ -86,6 +91,7 @@ const TABS: { id: AppTab; label: string; icon: React.ComponentType<{ className?:
   { id: "workout", label: "Workout", icon: PlayCircle },
   { id: "plan", label: "20-Week Plan", icon: Calendar },
   { id: "progress", label: "Progress", icon: TrendingUp },
+  { id: "expenses", label: "Expenses", icon: Wallet },
   { id: "history", label: "History", icon: HistoryIcon },
 ];
 
@@ -100,6 +106,7 @@ export function AppShell() {
   const [cycles, setCycles] = useState<ProgramCycle[]>([]);
   const [sessions, setSessions] = useState<WorkoutSession[]>([]);
   const [measurements, setMeasurements] = useState<Measurement[]>([]);
+  const [expenses, setExpenses] = useState<Expense[]>([]);
   const [settings, setSettings] = useState<AppSettings>({
     id: "settings",
     unit: "kg",
@@ -182,6 +189,7 @@ export function AppShell() {
         setCycles(state.cycles);
         setSessions(state.sessions);
         setMeasurements(state.measurements);
+        setExpenses(state.expenses);
         setSettings(state.settings);
         setReady(true);
       })
@@ -214,6 +222,7 @@ export function AppShell() {
         setCycles(state.cycles);
         setSettings(state.settings);
         setMeasurements(state.measurements);
+        setExpenses(state.expenses);
         setSessions((prev) => {
           const stored = new Set(state.sessions.map((s) => s.id));
           const unsaved = prev.filter(
@@ -234,6 +243,7 @@ export function AppShell() {
         setSettings(state.settings);
         setSessions(state.sessions);
         setMeasurements(state.measurements);
+        setExpenses(state.expenses);
         setActiveSessionId(null);
         setEditorTarget(null);
         setTimer(null);
@@ -675,6 +685,7 @@ export function AppShell() {
     setCycles(hydrated.cycles);
     setSessions(hydrated.sessions);
     setMeasurements(hydrated.measurements);
+    setExpenses(hydrated.expenses);
     setSettings(hydrated.settings);
     setActiveSessionId(null);
     showToast("Data restored from backup");
@@ -815,7 +826,7 @@ export function AppShell() {
                   key={tab.id}
                   type="button"
                   onClick={() => setActiveTab(tab.id)}
-                  className={`relative flex shrink-0 items-center gap-1 px-2 py-3 text-[11.5px] font-semibold transition sm:gap-1.5 sm:px-3 sm:text-xs ${
+                  className={`relative flex flex-1 flex-col items-center gap-1 px-0.5 py-3 text-[10px] font-semibold transition sm:gap-1.5 sm:px-3 sm:text-xs ${
                     isActive
                       ? "text-[#4ad29d]"
                       : "text-[#8c9a95] hover:text-[#dce8e3]"
@@ -901,6 +912,20 @@ export function AppShell() {
             />
           )}
 
+          {activeTab === "expenses" && (
+            <Expenses
+              entries={expenses}
+              onSave={async (entry) => {
+                await saveExpense(entry);
+                setExpenses((items) => [...items.filter((item) => item.id !== entry.id), entry]);
+                showToast("Expense saved");
+              }}
+              onDelete={async (id) => {
+                await removeExpense(id);
+                setExpenses((items) => items.filter((item) => item.id !== id));
+              }}
+            />
+          )}
           {activeTab === "history" && (
             <HistoryView
               sessions={sessions}

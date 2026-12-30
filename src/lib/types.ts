@@ -20,7 +20,7 @@ export interface PlanBlockSlot {
   programId: string;
 }
 
-export type AppTab = "workout" | "plan" | "progress" | "history";
+export type AppTab = "workout" | "plan" | "progress" | "history" | "expenses";
 
 export interface SetEntry {
   id: string;
@@ -178,6 +178,16 @@ export interface Measurement {
   updatedAt: string;
 }
 
+export interface Expense {
+  id: string;
+  date: string;
+  category: string;
+  currency: string;
+  cents: number;
+  note: string;
+  updatedAt: string;
+}
+
 export interface AppSettings {
   id: "settings";
   unit: Unit;
@@ -205,6 +215,7 @@ export interface BackupPayload {
   sessions: WorkoutSession[];
   /** Missing from backups made before measurements existed. */
   measurements?: Measurement[];
+  expenses?: Expense[];
   settings: AppSettings | null;
 }
 

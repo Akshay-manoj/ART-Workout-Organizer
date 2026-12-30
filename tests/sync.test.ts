@@ -289,3 +289,24 @@ it("moves the old Monday-Saturday default to weekdays once, then keeps the user'
   await phone.db.saveSettings({ ...settings, trainingDays: six });
   expect((await phone.db.loadAndSeedDatabase()).settings.trainingDays).toEqual(six);
 });
+
+it("syncs gym fees, preserves them across legacy imports and syncs deletion", async () => {
+  const phone = await new Device().open();
+  await phone.syncNow();
+  const fee = {
+    id: "fee-1", category: "Membership fees", date: "2026-02-01",
+    currency: "INR", cents: 95000, note: "Monthly", updatedAt: new Date().toISOString(),
+  };
+  await phone.db.saveExpense(fee);
+  await phone.syncNow();
+  const laptop = await new Device().open();
+  await laptop.syncNow();
+  const backup = await laptop.db.exportDatabase();
+  expect(backup.expenses).toEqual([fee]);
+  delete backup.expenses;
+  expect((await laptop.db.importDatabase(backup)).expenses).toEqual([fee]);
+  await laptop.db.removeExpense(fee.id);
+  await laptop.syncNow();
+  await phone.syncNow();
+  expect((await phone.db.exportDatabase()).expenses).toEqual([]);
+});

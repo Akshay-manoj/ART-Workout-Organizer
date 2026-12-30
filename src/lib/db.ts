@@ -2,6 +2,7 @@ import type {
   AppSettings,
   BackupPayload,
   Measurement,
+  Expense,
   ProgramCycle,
   WorkoutProgram,
   WorkoutSession,
@@ -21,7 +22,7 @@ import {
 } from "./seed";
 
 const DB_NAME = "art-workout-organiser-db";
-const DB_VERSION = 3;
+const DB_VERSION = 4;
 const LS_FALLBACK_KEY = "art-workout-organiser-fallback-v1";
 /** Bump when adding a one-off migration to migrateState(). */
 const MIGRATION_VERSION = 2;
@@ -32,6 +33,7 @@ const STORES = {
   sessions: "sessions",
   settings: "settings",
   measurements: "measurements",
+  expenses: "expenses",
   /** Records changed on this device and not yet uploaded: { kind, id, updatedAt } */
   outbox: "outbox",
   /** Which account this device syncs with, and how far it has pulled */
@@ -45,6 +47,7 @@ export interface HydratedState {
   cycles: ProgramCycle[];
   sessions: WorkoutSession[];
   measurements: Measurement[];
+  expenses: Expense[];
   settings: AppSettings;
 }
 
@@ -71,6 +74,7 @@ function buildDefaultState(): HydratedState {
     cycles: [initialCycle],
     sessions: [],
     measurements: [],
+    expenses: [],
     settings,
   };
 }
@@ -107,6 +111,7 @@ function readFallback(): HydratedState {
             cycles,
             sessions,
             measurements: Array.isArray(parsed.measurements) ? parsed.measurements : [],
+            expenses: Array.isArray(parsed.expenses) ? parsed.expenses : [],
             settings: {
               ...def.settings,
               ...parsed.settings,
@@ -202,6 +207,9 @@ function openDB(): Promise<IDBDatabase> {
           }
           if (!db.objectStoreNames.contains(STORES.measurements)) {
             db.createObjectStore(STORES.measurements, { keyPath: "id" });
+          }
+          if (!db.objectStoreNames.contains(STORES.expenses)) {
+            db.createObjectStore(STORES.expenses, { keyPath: "id" });
           }
           if (!db.objectStoreNames.contains(STORES.outbox)) {
             db.createObjectStore(STORES.outbox, { keyPath: ["kind", "id"] });
@@ -436,6 +444,7 @@ function normalizeState(raw: HydratedState): HydratedState {
     cycles: [...cycles].sort((a, b) => b.cycleNumber - a.cycleNumber),
     sessions: [...raw.sessions].sort((a, b) => b.startedAt.localeCompare(a.startedAt)),
     measurements: [...raw.measurements].sort((a, b) => a.date.localeCompare(b.date)),
+    expenses: [...raw.expenses].sort((a, b) => a.date.localeCompare(b.date)),
     settings,
   };
 }
@@ -579,6 +588,7 @@ export async function loadAndSeedDatabase(): Promise<HydratedState> {
         let cycles = await getAll<ProgramCycle>(db, STORES.cycles);
         let sessions = await getAll<WorkoutSession>(db, STORES.sessions);
         let measurements = await getAll<Measurement>(db, STORES.measurements);
+        let expenses = await getAll<Expense>(db, STORES.expenses);
         let settings = await getOne<AppSettings>(db, STORES.settings, "settings");
         const isFirstRun = programs.length === 0 || cycles.length === 0 || !settings;
 
@@ -602,6 +612,11 @@ export async function loadAndSeedDatabase(): Promise<HydratedState> {
             stranded.measurements ?? [],
             (m, cur) => !cur || m.updatedAt > cur.updatedAt
           );
+          expenses = mergeById(
+            expenses,
+            stranded.expenses ?? [],
+            (m, cur) => !cur || m.updatedAt > cur.updatedAt
+          );
           settings ??= stranded.settings;
         }
 
@@ -613,6 +628,7 @@ export async function loadAndSeedDatabase(): Promise<HydratedState> {
           cycles,
           sessions,
           measurements,
+          expenses,
           settings: settings ?? {
             ...buildDefaultState().settings,
             activeCycleId: cycles[0].id,
@@ -625,6 +641,7 @@ export async function loadAndSeedDatabase(): Promise<HydratedState> {
             cycles: state.cycles,
             sessions: state.sessions,
             measurements: state.measurements,
+            expenses: state.expenses,
             settings: [state.settings],
           });
         } else {
@@ -768,6 +785,7 @@ function naturalTimestamp(kind: SyncKind, item: unknown): number {
   const at = (iso?: string) => (iso && Date.parse(iso)) || 0;
   if (kind === "sessions") return at((item as WorkoutSession).updatedAt);
   if (kind === "measurements") return at((item as Measurement).updatedAt);
+  if (kind === "expenses") return at((item as Expense).updatedAt);
   if (kind === "cycles") return at((item as ProgramCycle).endDate) || 1;
   if (kind === "programs") {
     const p = item as WorkoutProgram;
@@ -1005,6 +1023,23 @@ export async function removeMeasurement(id: string): Promise<void> {
   }
   await removeTracked("measurements", id);
 }
+export async function saveExpense(expense: Expense): Promise<void> {
+  if (useFallbackStorage) {
+    const state = readFallback();
+    writeFallback({ ...state, expenses: upsert(state.expenses, expense) });
+    return;
+  }
+  await saveTracked("expenses", expense);
+}
+
+export async function removeExpense(id: string): Promise<void> {
+  if (useFallbackStorage) {
+    const state = readFallback();
+    writeFallback({ ...state, expenses: state.expenses.filter((m) => m.id !== id) });
+    return;
+  }
+  await removeTracked("expenses", id);
+}
 
 export async function saveSettings(settings: AppSettings): Promise<void> {
   if (useFallbackStorage) {
@@ -1030,14 +1065,15 @@ export async function exportDatabase(): Promise<BackupPayload> {
     return { ...base, ...readFallback() };
   }
   return withDB(async (db) => {
-    const [programs, cycles, sessions, measurements, settings] = await Promise.all([
+    const [programs, cycles, sessions, measurements, expenses, settings] = await Promise.all([
       getAll<WorkoutProgram>(db, STORES.programs),
       getAll<ProgramCycle>(db, STORES.cycles),
       getAll<WorkoutSession>(db, STORES.sessions),
       getAll<Measurement>(db, STORES.measurements),
+      getAll<Expense>(db, STORES.expenses),
       getOne<AppSettings>(db, STORES.settings, "settings"),
     ]);
-    return { ...base, programs, cycles, sessions, measurements, settings: settings ?? null };
+    return { ...base, programs, cycles, sessions, measurements, expenses, settings: settings ?? null };
   });
 }
 
@@ -1046,6 +1082,7 @@ export async function importDatabase(payload: BackupPayload): Promise<HydratedSt
 
   // Older backups don't know about measurements, so keep the ones here
   const measurements = payload.measurements ?? (await exportDatabase()).measurements ?? [];
+  const expenses = payload.expenses ?? (await exportDatabase()).expenses ?? [];
 
   // Migrate up front so old backups are upgraded and the write is a single transaction
   const { state } = migrateState({
@@ -1053,6 +1090,7 @@ export async function importDatabase(payload: BackupPayload): Promise<HydratedSt
     cycles: payload.cycles,
     sessions: payload.sessions,
     measurements,
+    expenses,
     settings: payload.settings ?? buildDefaultState().settings,
   });
 
@@ -1064,6 +1102,7 @@ export async function importDatabase(payload: BackupPayload): Promise<HydratedSt
       cycles: state.cycles,
       sessions: state.sessions,
       measurements: state.measurements,
+      expenses: state.expenses,
       settings: [state.settings],
     };
     await withDB((db) =>
