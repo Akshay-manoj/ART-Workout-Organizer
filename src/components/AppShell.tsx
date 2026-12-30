@@ -33,6 +33,8 @@ import type {
 import { createDefaultPlanSlots } from "@/lib/seed";
 import {
   exportDatabase,
+  hasTemporaryStorage,
+  subscribeStorage,
   importDatabase,
   loadAndSeedDatabase,
   removeMeasurement,
@@ -56,6 +58,7 @@ import {
   uid,
 } from "@/lib/utils";
 import { getSyncStatus, startSync, subscribeSyncStatus } from "@/lib/sync";
+import { downloadBackup } from "@/lib/download-backup";
 import { localDate } from "@/lib/body";
 import { DEFAULT_TRAINING_DAYS, finishTime } from "@/lib/schedule";
 import { useWakeLock } from "@/lib/useWakeLock";
@@ -87,7 +90,8 @@ const TABS: { id: AppTab; label: string; icon: React.ComponentType<{ className?:
 ];
 
 export function AppShell() {
-  const { signedIn } = useSyncExternalStore(subscribeSyncStatus, getSyncStatus, getSyncStatus);
+  const { signedIn, rejectedCount } = useSyncExternalStore(subscribeSyncStatus, getSyncStatus, getSyncStatus);
+  const temporaryStorage = useSyncExternalStore(subscribeStorage, hasTemporaryStorage, () => false);
   const [ready, setReady] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [slowLoad, setSlowLoad] = useState(false);
@@ -742,6 +746,19 @@ export function AppShell() {
         }`}
       >
         <PwaRegister />
+        {(temporaryStorage || rejectedCount > 0) && (
+          <div role="alert" className="mb-3 rounded-xl border border-[#4d3d20] p-3 text-sm text-[#eab459]">
+            {temporaryStorage && <p>Device storage is unavailable. Export a backup before closing this app.</p>}
+            {rejectedCount > 0 && <p>{rejectedCount} workout data item(s) could not sync and remain on this device.</p>}
+            <button
+              type="button"
+              className="mt-2 underline"
+              onClick={() => void handleExportBackup().then(downloadBackup).catch(() => showToast("Backup export failed."))}
+            >
+              Export backup
+            </button>
+          </div>
+        )}
 
         {/* App Frame Header — matches UI reference screenshot */}
         <header className="rounded-2xl border border-[#202927] bg-[#0c1110]">

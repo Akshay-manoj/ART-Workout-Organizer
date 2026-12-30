@@ -19,3 +19,10 @@ alter table sync_records add constraint sync_records_kind_check
   check (kind in ('programs', 'cycles', 'sessions', 'settings', 'measurements'));
 
 create index if not exists sync_records_user_rev on sync_records (user_id, rev);
+
+-- Keep a durable deletion request across failures in Neon Auth or Postgres.
+create table if not exists account_deletions (
+  user_id text primary key,
+  requested_at timestamptz not null default now(),
+  completed_at timestamptz
+);

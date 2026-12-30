@@ -53,7 +53,7 @@ export async function POST(request: Request): Promise<Response> {
 
   // One entry per record: Postgres can't upsert the same row twice in a statement
   const accepted = new Map<string, { kind: SyncKind; id: string; data: string | null; at: number }>();
-  let rejected = 0;
+  const rejectedRecords: SyncResponse["rejectedRecords"] = [];
   for (const c of body.changes) {
     const data = c.data == null ? null : JSON.stringify(c.data);
     const ok =
@@ -63,7 +63,7 @@ export async function POST(request: Request): Promise<Response> {
         isValidRecord(c.kind, c.data) &&
         (c.data as { id: string }).id === c.id);
     if (ok) accepted.set(`${c.kind}:${c.id}`, { kind: c.kind, id: c.id, data, at: c.updatedAt });
-    else rejected += 1;
+    else rejectedRecords.push({ kind: c.kind, id: c.id });
   }
   const rows = [...accepted.values()];
 
@@ -78,6 +78,15 @@ export async function POST(request: Request): Promise<Response> {
     await client.query("begin");
     // Serialize each user's syncs so revisions commit in order and no device skips one
     await client.query("select pg_advisory_xact_lock(hashtextextended($1, 0))", [user.id]);
+
+    const deletion = await client.query(
+      "select 1 from account_deletions where user_id = $1",
+      [user.id]
+    );
+    if (deletion.rowCount) {
+      await client.query("rollback");
+      return fail(403, "Sync is disabled for an account pending or completing deletion.");
+    }
 
     if (rows.length > 0) {
       await client.query(
@@ -129,7 +138,8 @@ export async function POST(request: Request): Promise<Response> {
       })),
       cursor: page.length > 0 ? Number(page[page.length - 1].rev) : body.cursor,
       hasMore: found.length > PAGE_SIZE,
-      rejected,
+      rejected: rejectedRecords.length,
+      rejectedRecords,
     };
     return Response.json(response);
   } catch (err) {

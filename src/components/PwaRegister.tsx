@@ -52,6 +52,18 @@ export function PwaRegister() {
     };
   }, []);
 
+  const [showIosHelp, setShowIosHelp] = useState(false);
+  useEffect(() => {
+    const isIos = /iPhone|iPad|iPod/.test(navigator.userAgent) ||
+      (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+    const standalone = window.matchMedia("(display-mode: standalone)").matches ||
+      (navigator as Navigator & { standalone?: boolean }).standalone;
+    if (isIos && !standalone) {
+      const timer = window.setTimeout(() => setShowIosHelp(true), 0);
+      return () => window.clearTimeout(timer);
+    }
+  }, []);
+
   const handleInstall = async () => {
     if (!installEvent) return;
     await installEvent.prompt();
@@ -67,8 +79,14 @@ export function PwaRegister() {
       {isOffline && (
         <div className="mb-3 flex items-center justify-center gap-2 rounded-xl border border-[#4d3d20] bg-[#1f1a10] px-3 py-2 text-xs font-medium text-[#eab459]">
           <WifiOff className="h-3.5 w-3.5" />
-          <span>Offline mode — workouts continue saving locally to IndexedDB</span>
+          <span>Offline. Cloud sync will resume when you reconnect.</span>
         </div>
+      )}
+      {showIosHelp && !installEvent && (
+        <details className="mb-3 rounded-xl border border-[#102a20] p-2 text-xs text-[#cbd6d2]">
+          <summary className="cursor-pointer">Install on iPhone or iPad</summary>
+          <p className="mt-2">In Safari, tap Share, then Add to Home Screen.</p>
+        </details>
       )}
       {showBanner && installEvent && (
         <div className="mb-3 flex items-center justify-between gap-3 rounded-xl border border-[#1f4d3d] bg-[#10241d] px-3.5 py-2.5">

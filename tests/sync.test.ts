@@ -6,6 +6,7 @@ import { finishedSession, programs } from "./helpers";
 /** In-memory stand-in for the sync API, with the same newest-edit-wins rule. */
 class FakeServer {
   user = { id: "user_a", email: "a@example.test" };
+  rejectId: string | null = null;
   private rows = new Map<string, SyncRecord & { rev: number; owner: string }>();
   private rev = 0;
 
@@ -20,7 +21,12 @@ class FakeServer {
     if (!init?.body) return Response.json({ user: this.user });
     const body = JSON.parse(String(init.body)) as SyncRequest;
     if (body.userId !== this.user.id) return Response.json({ error: "Other account" }, { status: 409 });
+    const rejectedRecords: SyncResponse["rejectedRecords"] = [];
     for (const c of body.changes) {
+      if (c.id === this.rejectId) {
+        rejectedRecords.push({ kind: c.kind, id: c.id });
+        continue;
+      }
       const key = `${body.userId}:${c.kind}:${c.id}`;
       const current = this.rows.get(key);
       if (!current || c.updatedAt > current.updatedAt) {
@@ -34,7 +40,8 @@ class FakeServer {
       records: found.map(({ kind, id, data, updatedAt }) => ({ kind, id, data, updatedAt })),
       cursor: found.at(-1)?.rev ?? body.cursor,
       hasMore: false,
-      rejected: 0,
+      rejected: rejectedRecords.length,
+      rejectedRecords,
     };
     return Response.json(response);
   };
@@ -93,6 +100,27 @@ afterEach(() => {
 const workout = finishedSession(programs[0], 0, 1, 0);
 
 describe("sync", () => {
+  it("keeps rejected edits queued while uploading other workouts", async () => {
+    const phone = await new Device().open();
+    await phone.syncNow();
+    server.rejectId = workout.id;
+    await phone.db.saveSession(workout);
+    await phone.db.saveSession({ ...workout, id: "accepted-workout" });
+
+    await phone.sync.syncNow();
+    expect(phone.sync.getSyncStatus()).toMatchObject({ state: "error", rejectedCount: 1 });
+    expect((await phone.db.readOutbox(100, 1e6)).map(({ id }) => id)).toEqual([workout.id]);
+
+    const second = await new Device().open();
+    await second.syncNow();
+    expect((await second.sessions()).map(({ id }) => id)).toContain("accepted-workout");
+    expect((await second.sessions()).map(({ id }) => id)).not.toContain(workout.id);
+
+    server.rejectId = null;
+    await phone.syncNow();
+    expect(await phone.db.readOutbox(100, 1e6)).toEqual([]);
+  });
+
   it("copies workouts and later deletions to another device", async () => {
     const phone = await new Device().open();
     await phone.db.saveSession(workout);

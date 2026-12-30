@@ -39,10 +39,10 @@ export function CloudSyncPanel() {
     synced: lastSyncedAt
       ? `Synced at ${new Date(lastSyncedAt).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" })}`
       : "Synced",
-    offline: "Offline. Changes are saved here and will sync later.",
-    error: "Sync failed. Changes are safe on this device.",
+    offline: "Offline. Cloud sync will resume when you reconnect.",
+    error: "Some changes could not sync.",
     "other-account": "Syncing is paused.",
-    unavailable: "Cloud sync isn't available. Workouts are saved on this device.",
+    unavailable: "Cloud sync isn't available.",
   }[state];
 
   return (

@@ -30,6 +30,7 @@ export interface SyncStatus {
   user: SyncUser | null;
   lastSyncedAt: number | null;
   message: string | null;
+  rejectedCount: number;
 }
 
 interface SyncHooks {
@@ -60,6 +61,7 @@ let status: SyncStatus = {
   user: null,
   lastSyncedAt: null,
   message: null,
+  rejectedCount: 0,
 };
 const listeners = new Set<() => void>();
 let hooks: SyncHooks | null = null;
@@ -116,15 +118,20 @@ async function call<T>(body?: unknown): Promise<T> {
 
 async function exchange(userId: string): Promise<{ changed: boolean; rejected: number }> {
   let changed = false;
-  let rejected = 0;
+  const rejected = new Set<string>();
   for (;;) {
     const meta = await getSyncMeta();
     if (meta?.userId !== userId) throw new Error("Account changed during sync.");
-    const changes = await readOutbox(MAX_CHANGES, MAX_BATCH_CHARS);
+    const changes = await readOutbox(MAX_CHANGES, MAX_BATCH_CHARS, rejected);
     const response = await call<SyncResponse>({ userId, cursor: meta.cursor, changes });
-    if (await applySync(userId, changes, response)) changed = true;
-    rejected += response.rejected;
-    if (changes.length === 0 && !response.hasMore) return { changed, rejected };
+    if (!response.rejectedRecords && response.rejected > 0) {
+      throw new Error("Update the app before retrying this upload.");
+    }
+    for (const record of response.rejectedRecords ?? []) {
+      rejected.add(`${record.kind}:${record.id}`);
+    }
+    if (await applySync(userId, changes, response, rejected)) changed = true;
+    if (changes.length === 0 && !response.hasMore) return { changed, rejected: rejected.size };
   }
 }
 
@@ -144,7 +151,7 @@ async function runSync(identify: boolean): Promise<void> {
     }
     if (meta && meta.userId !== user.id) {
       setSignedIn(false);
-      setStatus({ state: "other-account" });
+      setStatus({ state: "other-account", rejectedCount: 0 });
       return;
     }
     setStatus({ state: "syncing" });
@@ -156,20 +163,21 @@ async function runSync(identify: boolean): Promise<void> {
     // On a first sign-in, open the app only now so it starts with the account's workouts
     setSignedIn(true);
     setStatus({
-      state: "synced",
-      lastSyncedAt: Date.now(),
+      state: rejected > 0 ? "error" : "synced",
+      rejectedCount: rejected,
+      ...(rejected === 0 ? { lastSyncedAt: Date.now() } : {}),
       message: rejected > 0 ? `${rejected} item(s) could not be uploaded.` : null,
     });
   } catch (err) {
     if (err instanceof HttpError && err.status === 401) {
       setSignedIn(false);
-      setStatus({ state: "signed-out", user: null });
+      setStatus({ state: "signed-out", user: null, rejectedCount: 0 });
       return;
     }
     if (err instanceof HttpError && err.status === 409) {
       // Another tab signed in to a different account
       setSignedIn(false);
-      setStatus({ state: "other-account", user: null });
+      setStatus({ state: "other-account", rejectedCount: 0, user: null });
       return;
     }
     // Signed in, but the first sync failed: let them in and retry later
@@ -232,7 +240,7 @@ export async function signOut(): Promise<void> {
   const { error } = await authClient.signOut();
   if (error) throw new Error(error.message || "Could not sign out. Check your connection.");
   setSignedIn(false);
-  setStatus({ state: "signed-out", user: null, message: null });
+  setStatus({ state: "signed-out", user: null, rejectedCount: 0, message: null });
 }
 
 /** Permanently delete the account, its synced data and this device's copy. */
@@ -258,7 +266,7 @@ export async function deleteAccount(password: string): Promise<void> {
   await wipeDevice();
   hooks?.onAccountSwitch(await loadAndSeedDatabase());
   setSignedIn(false);
-  setStatus({ state: "signed-out", user: null, lastSyncedAt: null, message: null });
+  setStatus({ state: "signed-out", user: null, rejectedCount: 0, lastSyncedAt: null, message: null });
 }
 
 export function startSync(next: SyncHooks): () => void {

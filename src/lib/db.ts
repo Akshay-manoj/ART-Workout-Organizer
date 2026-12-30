@@ -127,14 +127,30 @@ function readFallback(): HydratedState {
   return memoryFallback;
 }
 
+let temporaryStorage = false;
+const storageListeners = new Set<() => void>();
+
+export function subscribeStorage(listener: () => void): () => void {
+  storageListeners.add(listener);
+  return () => storageListeners.delete(listener);
+}
+
+export function hasTemporaryStorage(): boolean {
+  return temporaryStorage;
+}
+
 function writeFallback(state: HydratedState): void {
   memoryFallback = state;
+  let saved = false;
   try {
-    if (typeof window !== "undefined" && window.localStorage) {
-      window.localStorage.setItem(LS_FALLBACK_KEY, JSON.stringify(state));
-    }
+    window.localStorage.setItem(LS_FALLBACK_KEY, JSON.stringify(state));
+    saved = true;
   } catch {
-    // Keep memoryFallback when storage quota/access is blocked
+    // Keep the current state available for export even when storage fails.
+  }
+  if (temporaryStorage === saved) {
+    temporaryStorage = !saved;
+    storageListeners.forEach((listener) => listener());
   }
 }
 
@@ -822,15 +838,21 @@ export async function enqueueMissing(): Promise<void> {
 }
 
 /** The next batch of local changes to upload. */
-export async function readOutbox(maxCount: number, maxChars: number): Promise<SyncRecord[]> {
+export async function readOutbox(
+  maxCount: number,
+  maxChars: number,
+  skipped: ReadonlySet<string> = new Set()
+): Promise<SyncRecord[]> {
   return withDB((db) =>
     runTx(db, ALL_STORES, async (tx) => {
       const entries = await req<OutboxEntry[]>(
-        tx.objectStore(STORES.outbox).getAll(null, maxCount)
+        tx.objectStore(STORES.outbox).getAll(null, skipped.size > 0 ? undefined : maxCount)
       );
       const batch: SyncRecord[] = [];
       let chars = 0;
       for (const entry of entries) {
+        if (batch.length >= maxCount) break;
+        if (skipped.has(`${entry.kind}:${entry.id}`)) continue;
         const data = (await req(tx.objectStore(entry.kind).get(entry.id))) ?? null;
         chars += JSON.stringify(data).length;
         if (batch.length > 0 && chars > maxChars) break;
@@ -845,7 +867,8 @@ export async function readOutbox(maxCount: number, maxChars: number): Promise<Sy
 export async function applySync(
   userId: string,
   pushed: SyncRecord[],
-  response: SyncResponse
+  response: SyncResponse,
+  rejected: ReadonlySet<string>
 ): Promise<boolean> {
   const keyOf = (r: { kind: string; id: string }) => `${r.kind}:${r.id}`;
   const pushedAt = new Map(pushed.map((r) => [keyOf(r), r.updatedAt]));
@@ -860,7 +883,7 @@ export async function applySync(
       // Uploaded, unless edited again while the request was in flight
       for (const record of pushed) {
         const key = keyOf(record);
-        if (queued.get(key) !== record.updatedAt) continue;
+        if (rejected.has(key) || queued.get(key) !== record.updatedAt) continue;
         outbox.delete([record.kind, record.id]);
         queued.delete(key);
       }
@@ -868,6 +891,7 @@ export async function applySync(
       let changed = false;
       for (const record of response.records) {
         const key = keyOf(record);
+        if (rejected.has(key)) continue;
         if (pushedAt.get(key) === record.updatedAt) continue; // our own change echoed back
         const localEdit = queued.get(key);
         if (localEdit !== undefined && localEdit > record.updatedAt) continue;

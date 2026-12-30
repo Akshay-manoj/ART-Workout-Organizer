@@ -1,4 +1,4 @@
-const CACHE_NAME = "art-workout-pwa-v8";
+const CACHE_NAME = "art-workout-pwa-v9";
 const APP_SHELL = ["/", "/manifest.webmanifest", "/icons/icon-192.png", "/icons/icon-512.png"];
 
 // Cache the shell plus the JS/CSS its HTML references. The first visit loads those before
@@ -21,7 +21,7 @@ self.addEventListener("activate", (event) => {
     caches.keys().then((keys) =>
       Promise.all(
         keys
-          .filter((key) => key !== CACHE_NAME)
+          .filter((key) => key.startsWith("art-workout-pwa-") && key !== CACHE_NAME)
           .map((key) => caches.delete(key))
       )
     )
@@ -45,18 +45,19 @@ self.addEventListener("fetch", (event) => {
   }
 
   // Navigation requests: always network-first so rebuilt chunk hashes load fresh
-  if (request.mode === "navigate") {
+  if (request.mode === "navigate" && url.pathname === "/" && !url.search) {
     event.respondWith(
       fetch(request)
         .then((response) => {
-          // Query strings can carry one-time tokens (password reset), so never store those
-          if (response.ok && !url.search) {
+          if (response.ok) {
             const clone = response.clone();
             caches.open(CACHE_NAME).then((cache) => cache.put(request, clone));
           }
           return response;
         })
-        .catch(() => caches.match(request).then((res) => res || caches.match("/")))
+        .catch(() => caches.match("/").then((res) =>
+          res || new Response("Connect to the internet to load your workouts.", { status: 503 })
+        ))
     );
     return;
   }

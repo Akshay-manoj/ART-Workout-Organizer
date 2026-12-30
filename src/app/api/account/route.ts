@@ -23,24 +23,42 @@ export async function DELETE(request: Request): Promise<Response> {
     return fail(503, "Database unavailable.");
   }
   try {
-    // The workouts only go if the account does: any failure below rolls them back
     await client.query("begin");
     await client.query("select pg_advisory_xact_lock(hashtextextended($1, 0))", [user.id]);
-    await client.query("delete from sync_records where user_id = $1", [user.id]);
-
-    const { error } = await getAuth()!.deleteUser({ password });
-    if (error) {
-      await client.query("rollback");
-      const status = error.status ?? 500;
-      if (status === 404) return fail(501, "Account deletion isn't turned on for this app.");
-      if (status >= 500) return fail(502, "Sign-in service unavailable. Nothing was deleted.");
-      return fail(400, error.message || "Could not delete the account.");
+    const { rows: [existing] } = await client.query<{ completed_at: Date | null }>(
+      "select completed_at from account_deletions where user_id = $1",
+      [user.id]
+    );
+    if (!existing) {
+      await client.query("insert into account_deletions (user_id) values ($1)", [user.id]);
     }
     await client.query("commit");
+
+    if (existing && !existing.completed_at) {
+      return fail(409, "Account deletion is pending. Contact support if it does not finish.");
+    }
+
+    if (!existing) {
+      const { error } = await getAuth()!.deleteUser({ password });
+      if (error) {
+        const status = error.status ?? 500;
+        if (status >= 400 && status < 500) {
+          await client.query("delete from account_deletions where user_id = $1", [user.id]);
+          if (status === 404) return fail(501, "Account deletion isn't turned on for this app.");
+          return fail(400, error.message || "Could not delete the account.");
+        }
+        return fail(502, "Deletion could not be confirmed. Contact support.");
+      }
+
+      await client.query("begin");
+      await client.query("delete from sync_records where user_id = $1", [user.id]);
+      await client.query("update account_deletions set completed_at = now() where user_id = $1", [user.id]);
+      await client.query("commit");
+    }
   } catch (err) {
     await client.query("rollback").catch(() => undefined);
     console.error("Delete account failed", err);
-    return fail(500, "Could not delete the account.");
+    return fail(500, "Deletion could not be confirmed. Contact support.");
   } finally {
     client.release();
   }

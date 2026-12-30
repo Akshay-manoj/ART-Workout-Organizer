@@ -30,6 +30,7 @@ const statements = () => m.query.mock.calls.map(([sql]) => String(sql).split(" "
 
 beforeEach(() => {
   vi.resetAllMocks();
+  m.query.mockResolvedValue({ rows: [] });
   m.getSession.mockResolvedValue({ data: { user: { id: "user_a", email: "a@example.test" } } });
   m.deleteUser.mockResolvedValue({ data: {}, error: null });
 });
@@ -48,11 +49,13 @@ it.each([
   [400, 400],
   [404, 501],
   [503, 502],
-])("puts the data back if the account can't be deleted (%i)", async (status, expected) => {
+])("preserves workout data if the account can't be deleted (%i)", async (status, expected) => {
   m.deleteUser.mockResolvedValue({ data: null, error: { status, message: "no" } });
   expect((await send()).status).toBe(expected);
-  expect(statements()).toContain("rollback");
-  expect(statements()).not.toContain("commit");
+  expect(statements()).toContain("commit");
+  expect(m.query).not.toHaveBeenCalledWith("delete from sync_records where user_id = $1", ["user_a"]);
+  const cleared = m.query.mock.calls.some(([sql]) => String(sql).startsWith("delete from account_deletions"));
+  expect(cleared).toBe(status < 500);
   expect(m.setCookie).not.toHaveBeenCalled();
 });
 
@@ -61,4 +64,13 @@ it("needs a signed-in user and a password", async () => {
   m.getSession.mockResolvedValue({ data: null });
   expect((await send()).status).toBe(401);
   expect(m.query).not.toHaveBeenCalled();
+});
+
+it("does not submit another Auth request while deletion is pending", async () => {
+  m.query.mockImplementation(async (sql: string) => ({
+    rows: sql.startsWith("select completed_at") ? [{ completed_at: null }] : [],
+  }));
+
+  expect((await send()).status).toBe(409);
+  expect(m.deleteUser).not.toHaveBeenCalled();
 });

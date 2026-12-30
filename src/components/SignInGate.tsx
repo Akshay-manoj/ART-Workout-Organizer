@@ -1,5 +1,7 @@
 "use client";
 
+import Link from "next/link";
+
 import { useState, useSyncExternalStore } from "react";
 import { Dumbbell } from "lucide-react";
 import {
@@ -203,6 +205,7 @@ export function SignInGate() {
           <Dumbbell className="h-6 w-6 -rotate-45" />
         </div>
         <h1 className="text-lg font-bold text-[#f2f6f5]">ART Workout Organiser</h1>
+        <p className="text-sm text-[#a8b8b3]">Plan your training, log workouts, and track progress. Sign in online first to use your workouts offline.</p>
       </div>
       <section className="rounded-2xl border border-[#202927] bg-[#101514] p-4">
         {body}
@@ -215,6 +218,7 @@ export function SignInGate() {
           </p>
         )}
       </section>
+      <Link href="/privacy" className="mt-3 block text-xs text-[#a8b8b3] underline">Privacy and workout data</Link>
     </main>
   );
 }

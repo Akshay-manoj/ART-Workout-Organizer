@@ -28,6 +28,7 @@ export interface SyncResponse {
   hasMore: boolean;
   /** Changes refused as malformed or too large. */
   rejected: number;
+  rejectedRecords: Pick<SyncRecord, "kind" | "id">[];
 }
 
 export const MAX_CHANGES = 200;

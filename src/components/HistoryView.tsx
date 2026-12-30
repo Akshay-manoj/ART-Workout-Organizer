@@ -1,5 +1,9 @@
 "use client";
 
+import Link from "next/link";
+
+import { downloadBackup } from "@/lib/download-backup";
+
 import { useMemo, useRef, useState } from "react";
 import {
   ChevronDown,
@@ -62,15 +66,7 @@ export function HistoryView({
       setBackupStatus("Export failed — could not read local storage.");
       return;
     }
-    const blob = new Blob([JSON.stringify(data, null, 2)], {
-      type: "application/json",
-    });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `art-workout-backup-${new Date().toISOString().slice(0, 10)}.json`;
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(url), 10_000);
+    downloadBackup(data);
     setBackupStatus("Backup exported cleanly.");
   };
 
@@ -163,6 +159,7 @@ export function HistoryView({
       </section>
 
       <CloudSyncPanel />
+      <Link href="/privacy" className="mt-3 block text-xs text-[#a8b8b3] underline">Privacy and workout data</Link>
 
       {/* Session List */}
       {filtered.length === 0 ? (
